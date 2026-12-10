@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 
 import config
+import audit
 import images
 import keywords
 import naver
@@ -35,11 +36,13 @@ def make_story_post(aid, account, keyword=None):
     final = result["seo"]
     final["checks"].append({"ok": 8 <= len(pics) <= 10, "weight": 0, "name": "사진 8~10장", "detail": f"{len(pics)}장",
                             "fix": ""})
-    page = render.preview(post, pics, final, keyword, result["outlets"], out_dir / "미리보기.html", blocks)
+    rows = audit.self_audit(post, keyword, final, result["notes"], mode="story")
+    print(audit.report(rows))
+    page = render.preview(post, pics, final, keyword, result["outlets"], out_dir / "미리보기.html", blocks, rows)
     job = {"aid": aid, "keyword": keyword, "post": post, "seo": final, "related": result["related"], "must": [],
            "notes": result["notes"], "sources": result["sources"], "related_post": related,
            "images": [{"path": str(p["path"]), "caption": p["caption"], "place": p["place"]} for p in pics],
-           "blocks": blocks, "preview": str(page), "dir": str(out_dir), "topic": account["TOPIC"]}
+           "blocks": blocks, "preview": str(page), "dir": str(out_dir), "topic": account["TOPIC"], "audit": rows}
     (out_dir / "post.json").write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"📝 '{post['title']}' — 형식 점수 {final['score']}점, 공백 제외 {final['stats']['chars']:,}자, 사진 {len(pics)}장")
     print(f"   미리보기: {page}")
@@ -59,12 +62,16 @@ def make_post(aid, keyword=None):
     blocks = render.blocks(post, pics)
     from seo import analyze
 
-    final = analyze(post, keyword, result["must"], account.get("LENGTH", config.AUTO), n_images=len(pics))
-    page = render.preview(post, pics, final, keyword, result["related"]["ranked"], out_dir / "미리보기.html")
+    final = analyze(post, keyword, result["must"], account.get("LENGTH", config.AUTO), n_images=len(pics),
+                    notes=result["notes"])
+    rows = audit.self_audit(post, keyword, final, result["notes"])
+    print(audit.report(rows))
+    page = render.preview(post, pics, final, keyword, result["related"]["ranked"], out_dir / "미리보기.html",
+                          audit_rows=rows)
     job = {"aid": aid, "keyword": keyword, "post": post, "seo": final, "related": result["related"],
            "must": result["must"], "notes": result["notes"],
            "images": [{"path": str(p["path"]), "caption": p["caption"], "place": p["place"]} for p in pics],
-           "blocks": blocks, "preview": str(page), "dir": str(out_dir), "topic": account.get("TOPIC")}
+           "blocks": blocks, "preview": str(page), "dir": str(out_dir), "topic": account.get("TOPIC"), "audit": rows}
     (out_dir / "post.json").write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"📝 '{post['title']}' — SEO {final['score']}점, 공백 제외 {final['stats']['chars']:,}자, 이미지 {len(pics)}장")
     print(f"   미리보기: {page}")

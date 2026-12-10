@@ -236,6 +236,23 @@ def run(report=None, browser=True):
         assert secure_store.decrypt(secure_store.encrypt("secret")) == "secret"
         assert timeslots.next_slot(timeslots.parse("09:30,19:30"), seed="a") is not None
         assert "Asia/Seoul" in str(timeslots.KST) or str(timeslots.KST) == "KST"
+        # blog SEO editor rules: placeholders never reach Naver, made-up numbers and jargon get flagged
+        import audit
+        import render
+        import writer
+        clean_post = audit.scrub({"intro": ["좋아요 [VERIFY: 2026 금리]", "[IMAGE: 은행 앱]"], "title": "제목 [INTERNAL LINK: x]"})
+        assert clean_post == {"intro": ["좋아요"], "title": "제목"}, clean_post
+        assert audit.unverified_numbers("금리 4.5%, 가입자 120만 명, 3가지", "금리는 4.5%") == ["120"]
+        assert "검색 의도" in audit.editor_rules() and "검색 의도" in writer.system_prompt()
+        quick = dict(SAMPLE, quick_take="청년도약계좌는 19~34세가 은행 앱에서 신청해요. 심사는 2~3주 걸리고 소득 기준을 먼저 확인하세요.")
+        names = {c["name"]: c["ok"] for c in audit.checks(quick, "청년도약계좌 조건", "19~34세 2~3주")}
+        assert names["한줄 요약 (도입부 바로 뒤)"] and names["자리표시·링크 없음"] and names["조사 메모에 있는 숫자만"], names
+        jargon = dict(quick, outro=["SEO 키워드 정리였어요"])
+        assert not {c["name"]: c["ok"] for c in audit.checks(jargon, "청년도약계좌 조건")}["AI 상투어·영어 SEO 용어 없음"]
+        text = "".join(b.get("text", "") for b in render.blocks(quick, []))
+        assert text.index("한줄 요약") < text.index("청년도약계좌 조건은?"), text[:200]
+        rows = audit.self_audit(quick, "청년도약계좌 조건", {"score": 90}, "19~34세 2~3주")
+        assert len(rows) == 7 and all(s in ("PASS", "FLAG") for s, _, _ in rows), rows
         lines.append("parsers ok")
 
         if browser:
