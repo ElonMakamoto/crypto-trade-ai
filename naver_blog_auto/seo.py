@@ -39,6 +39,7 @@ def clean(text):
 def paragraphs(post):
     """Every body paragraph (headings excluded) in reading order."""
     out = [clean(p) for p in post.get("intro", [])]
+    out += [clean(post.get("quick_take", ""))]
     for section in post.get("sections", []):
         out += [clean(p) for p in section.get("paragraphs", [])]
         out += [clean(b) for b in section.get("bullets", [])]
@@ -55,6 +56,7 @@ def headings(post):
 
 def body_text(post):
     parts = [clean(p) for p in post.get("intro", [])]
+    parts.append(clean(post.get("quick_take", "")))
     for section in post.get("sections", []):
         parts.append(clean(section.get("heading")))
         parts += [clean(p) for p in section.get("paragraphs", [])]
@@ -81,7 +83,7 @@ def keyword_range(n_chars):
     return max(3, n_chars // 700), max(7, n_chars // 300)
 
 
-def analyze(post, keyword, must=(), length="auto", n_images=None):
+def analyze(post, keyword, must=(), length="auto", n_images=None, notes=None):
     """-> {"score": 0-100, "checks": [...], "issues": [...], "stats": {...}}"""
     title = clean(post.get("title"))
     body = body_text(post)
@@ -134,6 +136,9 @@ def analyze(post, keyword, must=(), length="auto", n_images=None):
           "230자가 넘는 문단은 2~3문장씩 나누고, 같은 문장을 반복하지 마세요.")
     check(tag_ok, 5, "태그 8~15개 (메인 키워드 포함)", f"{len(tags)}개",
           f"태그를 10개로 맞추고 '{keywords.squash(keyword)}'를 넣으세요.")
+    import audit
+
+    checks += audit.checks(post, keyword, notes)
     if n_images is not None:
         checks.append({"ok": 4 <= n_images <= 6, "weight": 0, "name": "이미지 4~6장", "detail": f"{n_images}장",
                        "fix": ""})

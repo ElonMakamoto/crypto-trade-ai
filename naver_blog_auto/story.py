@@ -49,9 +49,12 @@ def outlet(url_or_title):
 
 def system_prompt():
     try:
-        return re.sub(r"^---.*?---\s*", "", STORY_SKILL.read_text(encoding="utf-8"), flags=re.S)
+        text = re.sub(r"^---.*?---\s*", "", STORY_SKILL.read_text(encoding="utf-8"), flags=re.S)
     except OSError:
-        return ""
+        text = ""
+    import audit
+
+    return audit.with_rules(text)
 
 
 def topic_info(aid, account):
@@ -152,6 +155,9 @@ FORMAT = """JSON으로만 답하세요. 형식:
  "title": "제목",
  "opening_image": {"who": "사진에 들어갈 인물·프로그램 이름", "query": "사진 찾을 검색어 (한국어)"},
  "opening": [["한 줄", "한 줄"], ["한 줄"]],
+ "quick_take": "한줄 요약: 도입부 바로 뒤에 들어갈, 그것만 읽어도 핵심이 되는 2~3문장 (40~200자, 조사 메모의 사실만)",
+ "search_intent": "이슈형|정보형|방법형|비교형 중 하나",
+ "primary_keyword": "핵심 검색어", "secondary_keywords": ["보조 검색어 3~6개"],
  "sections": [
    {"heading": "짧은 소제목 (15자 이내, 따옴표 없이)",
     "images": [{"who": "인물·프로그램 이름", "query": "사진 검색어"}],
@@ -183,6 +189,10 @@ def normalize(raw, keyword):
     image = raw.get("opening_image") if isinstance(raw.get("opening_image"), dict) else {}
     post["opening_image"] = {"who": str(image.get("who", "")).strip(), "query": str(image.get("query", "")).strip()}
     post["intro"] = _lines(raw.get("opening"))
+    post["quick_take"] = re.sub(r"\s+", " ", str(raw.get("quick_take", ""))).strip()
+    post["search_intent"] = str(raw.get("search_intent", "")).strip() or "이슈형"
+    post["primary_keyword"] = str(raw.get("primary_keyword") or post["keyword"]).strip()
+    post["secondary_keywords"] = [str(x).strip() for x in raw.get("secondary_keywords") or [] if str(x).strip()][:8]
     post["sections"] = []
     for s in raw.get("sections") or []:
         if not isinstance(s, dict) or not str(s.get("heading", "")).strip():
@@ -199,7 +209,9 @@ def normalize(raw, keyword):
     tags = [re.sub(r"[\s#]", "", str(t)) for t in raw.get("tags") or []]
     post["tags"] = list(dict.fromkeys(t for t in tags if t))[:10]
     post["sources_used"] = [str(x).strip() for x in raw.get("sources_used") or [] if str(x).strip()]
-    return post
+    import audit
+
+    return audit.scrub(post)
 
 
 def _context(account, notes, sources_text):
@@ -244,7 +256,7 @@ def body_lines(post):
     return lines
 
 
-def check(post, keyword):
+def check(post, keyword, notes=None):
     """-> same shape as seo.analyze(): score, checks, issues, stats."""
     title = post.get("title", "")
     body = seo.body_text(post)
@@ -294,6 +306,9 @@ def check(post, keyword):
     risky = sorted({m.group(0) for p in RISKY for m in re.finditer(p, title + "\n" + body)})
     add(not risky, 10, "저품질 위험 단어 없음 (광고·도박·의료 과장)", ", ".join(risky) or "없음",
         f"다음 단어는 네이버 저품질·광고 판정 위험이 있어요. 빼거나 다른 말로 바꾸세요: {', '.join(risky)}")
+    import audit
+
+    checks += audit.checks(post, keyword, notes)
     total = sum(c["weight"] for c in checks)
     score = round(100 * sum(c["weight"] for c in checks if c["ok"]) / total)
     return {"score": score, "checks": checks, "issues": [c["fix"] for c in checks if not c["ok"]],
@@ -342,7 +357,7 @@ def generate(aid, account, keyword=None):
     print(f"   취재 출처: {', '.join(outlets[:8]) or '없음'}")
     print("✍ 글 쓰는 중 (기사형)...")
     post = write(keyword, story, notes, outlets, account)
-    result = check(post, keyword)
+    result = check(post, keyword, notes)
     print(seo.report(result))
     best = (result["score"], post, result)
     earlier = writer.earlier_texts(aid)
@@ -355,14 +370,14 @@ def generate(aid, account, keyword=None):
             break
         print(f"🔧 형식 보완 ({attempt + 1}/{MAX_REVISIONS}): " + " / ".join(i[:40] for i in issues))
         post = revise(post, keyword, notes, outlets, account, issues)
-        result = check(post, keyword)
+        result = check(post, keyword, notes)
         print(seo.report(result))
         if result["score"] >= best[0]:
             best = (result["score"], post, result)
     _, post, result = best
     if len(post.get("title", "")) > 42:
         post["title"] = shorten_title(post["title"])
-        result = check(post, keyword)
+        result = check(post, keyword, notes)
     post["tags"] = list(dict.fromkeys(post["tags"] + account["_topic_info"]["tags"]))[:10]
     return {"keyword": post.get("keyword") or keyword, "related": {"naver": [], "google": [], "ranked": []},
             "must": [], "notes": notes, "post": post, "seo": result, "sources": sources, "outlets": outlets}

@@ -37,6 +37,11 @@ def caption_html(text):
     return f'<p style="text-align:center;"><span style="color:#888888;font-size:13px;">▲ {inline(text)}</span></p>'
 
 
+def quick_html(text):
+    return (f'<p style="{CENTER}"><span style="{BODY_STYLE}"><b>📌 한줄 요약</b></span></p>'
+            f'<p style="{CENTER}"><span style="{BODY_STYLE}">{inline(text)}</span></p>')
+
+
 class Builder:
     """Collects text pieces and images in reading order; neighbouring text becomes one paste."""
 
@@ -81,6 +86,8 @@ def blocks(post, images):
     if "top" in by_place:
         b.image(by_place["top"])
     b.paragraphs(post.get("intro", []))
+    if post.get("quick_take"):
+        b.text(quick_html(post["quick_take"]) + GAP, "📌 한줄 요약\n" + seo.clean(post["quick_take"]) + "\n")
     for i, sec in enumerate(post.get("sections", [])):
         b.heading(sec["heading"])
         if ("section", i) in by_place:
@@ -120,6 +127,8 @@ main p {{ margin:0; }}
 <div>{checks}</div>
 <div>연관검색어: {related}</div>
 <div class="tags">{tags}</div>
+<div>{meta}</div>
+<div>{audit}</div>
 </div>
 <h1>{title}</h1>
 {body}
@@ -162,6 +171,8 @@ def story_blocks(post, images, related_post=None, outlets=(), love=True):
     if "top" in by_place:
         image(by_place["top"])
     chunks(post.get("intro", []))
+    if post.get("quick_take"):
+        b.text(quick_html(post["quick_take"]) + GAP, "📌 한줄 요약\n" + seo.clean(post["quick_take"]) + "\n")
     for i, sec in enumerate(post.get("sections", [])):
         b.text(GAP, "")  # 2 empty lines before the subtitle (the last chunk already ends with one)
         b.blocks.append({"type": "quote", "text": seo.clean(sec["heading"])})
@@ -188,7 +199,7 @@ def story_blocks(post, images, related_post=None, outlets=(), love=True):
     return b.blocks
 
 
-def preview(post, images, result, keyword, related, dest, page_blocks=None):
+def preview(post, images, result, keyword, related, dest, page_blocks=None, audit_rows=None):
     """A preview page (open it in any browser) with the post as it will look and the SEO checklist."""
     body = []
     for block in page_blocks or blocks(post, images):
@@ -207,7 +218,11 @@ def preview(post, images, result, keyword, related, dest, page_blocks=None):
         title=html.escape(post["title"]), score=result["score"], keyword=html.escape(keyword),
         chars=f"공백 제외 {result['stats']['chars']:,}자 / 포함 {result['stats']['chars_with_spaces']:,}자",
         checks=checks, related=html.escape(", ".join(related[:14]) or "-"),
-        tags="".join(f"<span>#{html.escape(t)}</span>" for t in post.get("tags", [])), body="\n".join(body))
+        tags="".join(f"<span>#{html.escape(t)}</span>" for t in post.get("tags", [])), body="\n".join(body),
+        meta=html.escape(f"검색 의도: {post.get('search_intent') or '-'} · 핵심어: {post.get('primary_keyword') or keyword}"
+                         f" · 보조어: {', '.join(post.get('secondary_keywords') or []) or '-'}"),
+        audit="<br>".join(f'<span class="{"ok" if s == "PASS" else "warn"}">{s}</span> {html.escape(i)}: '
+                          f'{html.escape(str(d))}' for s, i, d in audit_rows or []))
     dest.write_text(page, encoding="utf-8")
     return dest
 

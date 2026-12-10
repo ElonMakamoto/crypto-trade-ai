@@ -21,10 +21,12 @@ def system_prompt():
     custom = config.DATA_DIR / "skill.md"
     path = custom if custom.exists() else config.SKILL_FILE
     try:
-        text = path.read_text(encoding="utf-8")
+        text = re.sub(r"^---.*?---\s*", "", path.read_text(encoding="utf-8"), flags=re.S)  # drop the front matter
     except OSError:
-        return ""
-    return re.sub(r"^---.*?---\s*", "", text, flags=re.S)  # drop the skill's front matter
+        text = ""
+    import audit
+
+    return audit.with_rules(text)  # + the blog SEO editor rules (skills/blog-seo-editor)
 
 
 def label(kind, value):
@@ -168,7 +170,9 @@ FORMAT = """JSON으로만 답하세요. 형식:
  "angle": "이 글이 주는 핵심 답 한 문장",
  "style": "실제로 쓴 글 스타일", "tone": "실제로 쓴 말투",
  "title": "제목",
- "intro": ["첫 문단 (메인 키워드 + 핵심 답)", "둘째 문단"],
+ "intro": ["주의: 공감되는 상황·뜻밖의 사실 (메인 키워드 포함)", "흥미: 왜 중요한지 구체적인 사실", "욕구→행동: 다 읽으면 알게 되는 것, 본문으로 넘어가기"],
+ "quick_take": "한줄 요약: 도입부 바로 뒤에 들어갈, 그것만 읽어도 답이 되는 2~3문장 (40~200자)",
+ "primary_keyword": "핵심 검색어", "secondary_keywords": ["보조 검색어 3~8개"],
  "sections": [
    {"heading": "소제목", "paragraphs": ["문단", "문단"], "bullets": ["목록 항목 (없으면 빈 배열)"],
     "image": {"query_en": "English words for a REAL photo of what this section is about (specific names)", "points": ["카드 문구 1", "카드 문구 2"],
@@ -223,6 +227,9 @@ def _normalize(post, keyword):
         return [str(v).strip() for v in value or [] if str(v).strip()]
 
     out = {k: post.get(k) for k in ("search_intent", "angle", "style", "tone", "image_style")}
+    out["quick_take"] = re.sub(r"\s+", " ", str(post.get("quick_take", ""))).strip()
+    out["primary_keyword"] = str(post.get("primary_keyword") or keyword).strip()
+    out["secondary_keywords"] = strings(post.get("secondary_keywords"))[:8]
     out["title"] = re.sub(r"\s+", " ", str(post.get("title", ""))).strip()
     out["intro"] = strings(post.get("intro"))
     out["sections"] = []
@@ -248,7 +255,9 @@ def _normalize(post, keyword):
     out["photos"] = {k: str(photos.get(k, "")).strip() for k in ("top", "middle", "end")}
     if out["image_style"] not in ("minimal", "pastel", "dark", "memo", "magazine"):
         out["image_style"] = None
-    return out
+    import audit
+
+    return audit.scrub(out)
 
 
 def write(keyword, must, extra, notes, account, n_images):
@@ -315,7 +324,7 @@ def generate(aid, account, keyword=None):
     post = write(keyword, must, extra, notes, account, n_images)
     must = must or post["related_used"][:6]
     length = account.get("LENGTH", config.AUTO)
-    result = seo.analyze(post, keyword, must, length)
+    result = seo.analyze(post, keyword, must, length, notes=notes)
     print(seo.report(result))
     earlier = earlier_texts(aid)
     best = (result["score"], post, result)
@@ -328,7 +337,7 @@ def generate(aid, account, keyword=None):
             break
         print(f"🔧 SEO 보완 ({attempt + 1}/{MAX_REVISIONS}): " + " / ".join(i[:40] for i in issues))
         post = revise(post, keyword, must, notes, account, n_images, issues)
-        result = seo.analyze(post, keyword, must, length)
+        result = seo.analyze(post, keyword, must, length, notes=notes)
         print(seo.report(result))
         if result["score"] >= best[0]:
             best = (result["score"], post, result)
