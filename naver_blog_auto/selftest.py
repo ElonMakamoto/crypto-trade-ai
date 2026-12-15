@@ -35,6 +35,25 @@ SAMPLE = {
 }
 
 
+def login_keep_test():
+    """A QR login leaves only session cookies: they must survive closing the browser (saved copy put back)."""
+    import naver
+
+    aid = "selftest_login"
+    naver.forget_cookies(aid)
+    with naver.Session(aid, headless=True) as s:
+        s.ctx.add_cookies([{"name": "NID_AUT", "value": "aut", "domain": ".naver.com", "path": "/"},
+                           {"name": "NID_SES", "value": "ses", "domain": ".naver.com", "path": "/"}])
+        assert s.has_login_cookie()
+    with naver.Session(aid, headless=True) as s:  # a new browser: Chromium dropped the session cookies
+        names = {c["name"]: c["value"] for c in s.ctx.cookies(["https://www.naver.com"])}
+    assert names.get("NID_AUT") == "aut" and names.get("NID_SES") == "ses", names
+    naver.forget_cookies(aid)
+    with naver.Session(aid, headless=True) as s:
+        assert not s.has_login_cookie()
+    return "login kept after closing the browser (QR login)"
+
+
 def browser_test(blocks, tmp):
     """Drive the stand-in editor with the same code that drives Naver's editor."""
     import config
@@ -259,6 +278,7 @@ def run(report=None, browser=True):
             lines.append(browser_test(blocks, tmp))
             lines.append(story_browser_test(tmp))
             lines.append(image_fallback_test(tmp))
+            lines.append(login_keep_test())
         text = "OK\n" + "\n".join(lines)
         code = 0
     except Exception:

@@ -578,7 +578,7 @@ class AccountPanel:
                 print("⚠ 이 계정 브라우저가 이미 사용 중이에요.\n")
                 return
             try:
-                self.app.root.after(0, lambda: self.refresh_login("🔑 열린 브라우저에서 로그인하세요 ('로그인 상태 유지' 체크)",
+                self.app.root.after(0, lambda: self.refresh_login("🔑 열린 브라우저에서 로그인하세요 (QR코드도 OK)",
                                                                   "#c06000"))
                 blog = naver.login(self.aid)
                 if blog:
@@ -760,7 +760,7 @@ class App:
         if not config.load_common()["GOOGLE_API_KEY"]:
             root.after(800, lambda: messagebox.showinfo(
                 APP_NAME, "처음 오셨네요!\n\n1. ⚙ 공통 설정에 무료 Google API 키를 넣으세요.\n"
-                          "2. 계정마다 🔑 네이버 로그인을 눌러 한 번 로그인하세요 ('로그인 상태 유지' 체크).\n"
+                          "2. 계정마다 🔑 네이버 로그인을 눌러 한 번 로그인하세요 (아이디·QR코드 모두 로그인이 유지돼요).\n"
                           "3. 👁 미리보기로 글을 확인하고 ▶ 자동 시작을 누르면 끝!"))
 
     def _style(self):

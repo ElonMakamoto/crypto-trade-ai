@@ -46,6 +46,66 @@ class NeedLogin(Exception):
     pass
 
 
+# ---------------------------------------------------------------- keeping the login
+# A QR-code login (and an ID login without '로그인 상태 유지') gives only *session* cookies: the browser drops them
+# when it closes, so the next run found the account logged out. The app therefore keeps its own copy of the
+# account's Naver login cookies (encrypted on Windows) and puts them back into the browser when it opens.
+LOGIN_COOKIES = ("NID_AUT", "NID_SES", "NID_JKL")
+KEEP_DAYS = 30
+
+
+def cookie_file(aid):
+    return config.PROFILES_DIR / f"{aid}.login"
+
+
+def save_cookies(aid, cookies):
+    """Keep the account's naver.com cookies (only when they hold a login)."""
+    import json
+    import secure_store
+
+    naver_cookies = [c for c in cookies if c.get("domain", "").lstrip(".").endswith("naver.com")]
+    if not any(c["name"] == "NID_AUT" for c in naver_cookies):
+        return False
+    path = cookie_file(aid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps({"saved": time.time(), "cookies": naver_cookies}, ensure_ascii=False)
+    path.write_text(secure_store.encrypt(data), encoding="utf-8")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return True
+
+
+def load_cookies(aid):
+    import json
+    import secure_store
+
+    try:
+        data = json.loads(secure_store.decrypt(cookie_file(aid).read_text(encoding="utf-8")) or "{}")
+    except (OSError, ValueError):
+        return []
+    if time.time() - data.get("saved", 0) > KEEP_DAYS * 86400:
+        return []
+    now = time.time()
+    out = []
+    for c in data.get("cookies", []):
+        if c.get("expires", -1) not in (-1, None) and c["expires"] < now:
+            continue  # expired
+        c = {k: c[k] for k in ("name", "value", "domain", "path", "expires", "httpOnly", "secure", "sameSite") if k in c}
+        if c.get("expires") in (None, -1) or c.get("expires", 0) < 0:
+            c.pop("expires", None)  # a session cookie stays a session cookie: added back on every start
+        out.append(c)
+    return out
+
+
+def forget_cookies(aid):
+    try:
+        cookie_file(aid).unlink()
+    except OSError:
+        pass
+
+
 class EditorError(Exception):
     pass
 
@@ -143,10 +203,36 @@ class Session:
         except Error:
             pass
         self.ctx.set_default_timeout(20000)
+        self.restore_login()
         self.page = self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
         return self
 
+    def restore_login(self):
+        """Put the saved login back when the browser profile lost it (QR login = session cookies only)."""
+        if self.has_login_cookie():
+            return False
+        cookies = load_cookies(self.aid)
+        if not cookies:
+            return False
+        try:
+            self.ctx.add_cookies(cookies)
+        except Exception as e:
+            print(f"   (저장해 둔 로그인을 되살리지 못했어요: {str(e)[:80]})")
+            return False
+        return self.has_login_cookie()
+
+    def remember_login(self):
+        try:
+            return save_cookies(self.aid, self.ctx.cookies())
+        except Exception:
+            return False
+
     def __exit__(self, *exc):
+        try:
+            if self.ctx and self.has_login_cookie():
+                self.remember_login()  # Naver renews its cookies while we use it: keep the newest ones
+        except Exception:
+            pass
         try:
             if self.ctx:
                 self.ctx.close()
@@ -170,6 +256,7 @@ class Session:
         for _ in range(20):
             url = self.page.url
             if "nid.naver.com" in url:
+                forget_cookies(self.aid)  # the saved login no longer works
                 raise NeedLogin("네이버 로그인이 필요해요")
             match = re.search(r"blog\.naver\.com/([A-Za-z0-9_-]{3,})(?:[/?#]|$)", url)
             if match and match.group(1).lower() not in RESERVED:
@@ -195,10 +282,12 @@ def login(aid, timeout=900, cancel=None):
     Returns the blog id, or None if the window was closed / time ran out."""
     from playwright.sync_api import Error
 
-    print("🔑 브라우저에서 네이버에 로그인하세요. '로그인 상태 유지'를 꼭 체크하세요. 로그인하면 창이 저절로 닫힙니다.")
+    print("🔑 브라우저에서 네이버에 로그인하세요. 아이디 로그인이면 '로그인 상태 유지'를 체크하세요. "
+          "QR코드 로그인도 앱이 로그인을 따로 저장해 둬서 유지돼요. 로그인하면 창이 저절로 닫힙니다.")
     try:
         with Session(aid, headless=False) as s:
             s.page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=45000)
+            keep_login_checked(s.page)
             deadline = time.time() + timeout
             while time.time() < deadline and not (cancel and cancel.is_set()):
                 try:
@@ -207,7 +296,8 @@ def login(aid, timeout=900, cancel=None):
                     if s.has_login_cookie() and "nid.naver.com" not in s.page.url:
                         s.page.wait_for_timeout(1500)
                         blog = s.blog_id()
-                        print(f"✔ 로그인 완료: blog.naver.com/{blog}")
+                        s.remember_login()
+                        print(f"✔ 로그인 완료: blog.naver.com/{blog} (로그인 저장됨)")
                         return blog
                     s.page.wait_for_timeout(1000)
                 except NeedLogin:
@@ -221,6 +311,22 @@ def login(aid, timeout=900, cancel=None):
         return check(aid)
     except (NeedLogin, EditorError):
         return None
+
+
+def keep_login_checked(page):
+    """Tick '로그인 상태 유지' on Naver's login form (if it is there and not ticked yet)."""
+    try:
+        page.wait_for_timeout(800)
+        page.evaluate("""() => {
+            const box = document.querySelector('#keep, input[name="nvlong"], #nvlong');
+            if (box && !box.checked) {
+                const label = document.querySelector('label[for="' + box.id + '"]');
+                (label || box).click();
+                if (!box.checked) { box.checked = true; box.value = 'on'; }
+            }
+        }""")
+    except Exception:
+        pass
 
 
 def check(aid):
