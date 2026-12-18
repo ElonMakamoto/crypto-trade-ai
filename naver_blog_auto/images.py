@@ -594,9 +594,9 @@ def make_story(post, keyword, account, out_dir, sources, seed=""):
     rnd = random.Random(f"{keyword}|{seed}")
     base = slug(keyword)
     source = account.get("IMAGE_SOURCE", config.AUTO)
-    if source in ("stock", "card", "ai"):
-        # the account chose not to use press photos (copied news photos are a common 저품질 / 누락 cause)
-        print("🖼 기사 사진 없이 " + {"stock": "무료 사진으로", "card": "직접 만든 카드로", "ai": "무료 사진·카드로"}[source] + " 채워요")
+    if source == "card":
+        # only '디자인 카드만' turns off the article photos in story posts; every other choice keeps them as before
+        print("🖼 기사 사진 없이 직접 만든 카드로 채워요 (사진 종류: 디자인 카드만)")
         photos, plan = [], {"opening": None, "sections": []}
     else:
         print("🖼 기사 사진 모으는 중 (네이버 뉴스 + 조사한 기사)...")
