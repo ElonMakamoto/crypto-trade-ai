@@ -151,8 +151,9 @@ def publish_job(job):
     config.add_history(aid, {
         "keyword": job["keyword"], "title": job["post"]["title"], "url": result["url"], "log_no": result["log_no"],
         "draft": result["draft"], "blog_id": result["blog_id"], "score": job["seo"]["score"], "chars": job["seo"]["stats"]["chars"],
-        "images": result["images"], "json": str(Path(job["dir"]) / "post.json"),
+        "images": result["images"], "json": str(Path(job["dir"]) / "post.json"), "gate": problems,
         "blog_rank": None, "main_page": None, "rank_checked": ""})
+    config.add_run(aid, "draft" if result["draft"] else "published", " / ".join(problems))
     if result["url"]:
         print(f"✅ 발행 완료: {result['url']}")
     return result

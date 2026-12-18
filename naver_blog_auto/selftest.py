@@ -272,6 +272,19 @@ def run(report=None, browser=True):
         assert text.index("한줄 요약") < text.index("청년도약계좌 조건은?"), text[:200]
         rows = audit.self_audit(quick, "청년도약계좌 조건", {"score": 90}, "19~34세 2~3주")
         assert len(rows) == 7 and all(s in ("PASS", "FLAG") for s, _, _ in rows), rows
+        # 조회수 진단: visitor counter parsing, run log, and advisory audit checks never lower the score
+        import diagnose
+        import keywords as kw_mod
+
+        class VisitorPage:
+            text = '<visitorcnts><visitorcnt id="20261214" cnt="120" /><visitorcnt id="20261215" cnt="40" /></visitorcnts>'
+        saved_get = kw_mod._get
+        kw_mod._get = lambda url, **k: VisitorPage()
+        try:
+            assert diagnose.visitors("someblog") == [("2026-12-14", 120), ("2026-12-15", 40)]
+        finally:
+            kw_mod._get = saved_get
+        assert all(c["weight"] == 0 for c in audit.checks(dict(SAMPLE), "청년도약계좌 조건", "x"))
         lines.append("parsers ok")
 
         if browser:

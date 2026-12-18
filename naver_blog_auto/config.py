@@ -296,6 +296,29 @@ def save_history(aid, items):
         os.replace(tmp, path)
 
 
+def runs_file(aid):
+    return STATE_DIR / f"runs_{aid}.json"
+
+
+def add_run(aid, status, detail=""):
+    """Every posting round, also the failed ones (published / draft / login / failed / skipped): the 조회수 진단
+    shows days when nothing went up and why."""
+    with _lock:
+        try:
+            items = json.loads(runs_file(aid).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            items = []
+        items.append({"time": time.strftime("%Y-%m-%d %H:%M"), "status": status, "detail": str(detail)[:200]})
+        runs_file(aid).write_text(json.dumps(items[-1000:], ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def load_runs(aid):
+    try:
+        return json.loads(runs_file(aid).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
 def add_history(aid, item):
     with _lock:
         items = load_history(aid)

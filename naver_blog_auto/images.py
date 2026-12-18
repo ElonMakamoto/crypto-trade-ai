@@ -593,11 +593,27 @@ def make_story(post, keyword, account, out_dir, sources, seed=""):
     -> [{"path", "caption", "place"}]; place: "top", ("section", i), ("section_mid", i)."""
     rnd = random.Random(f"{keyword}|{seed}")
     base = slug(keyword)
-    print("🖼 기사 사진 모으는 중 (네이버 뉴스 + 조사한 기사)...")
-    pages = news_photo_sources(keyword, 10) + list(sources)
-    photos = collect_story_photos(pages, out_dir, base)
-    plan = assign_story_photos(post, photos)
+    source = account.get("IMAGE_SOURCE", config.AUTO)
+    if source in ("stock", "card", "ai"):
+        # the account chose not to use press photos (copied news photos are a common 저품질 / 누락 cause)
+        print("🖼 기사 사진 없이 " + {"stock": "무료 사진으로", "card": "직접 만든 카드로", "ai": "무료 사진·카드로"}[source] + " 채워요")
+        photos, plan = [], {"opening": None, "sections": []}
+    else:
+        print("🖼 기사 사진 모으는 중 (네이버 뉴스 + 조사한 기사)...")
+        pages = news_photo_sources(keyword, 10) + list(sources)
+        photos = collect_story_photos(pages, out_dir, base)
+        plan = assign_story_photos(post, photos)
     out = []
+    if source == "card":  # original cards only: one per section
+        style = account.get("IMAGE_STYLE") if account.get("IMAGE_STYLE") in STYLES else rnd.choice(STYLES)
+        hue = rnd.random()
+        out.append({"path": title_card(post.get("title", keyword), keyword, style, rnd, out_dir / f"{base}_title.png",
+                                       hue=hue), "caption": "", "place": "top"})
+        for i, sec in enumerate(post.get("sections", [])):
+            lines = [x for p in sec.get("paragraphs", [])[:3] for x in p.split("\n")][:3]
+            out.append({"path": section_card(i + 1, sec["heading"], lines, style, rnd, out_dir / f"{base}_s{i + 1}.png",
+                                             hue=hue), "caption": "", "place": ("section", i)})
+        post = dict(post, opening_image={}, sections=[dict(s, images=[]) for s in post.get("sections", [])])
 
     def caption(who, outlet):
         return f"{who} / 출처: {outlet}" if who else f"출처: {outlet}"
@@ -612,7 +628,8 @@ def make_story(post, keyword, account, out_dir, sources, seed=""):
         if made:
             out.append({"path": made, "caption": caption(want_who, last_stock_source), "place": place})
 
-    fill("opening", post.get("opening_image", {}).get("who"), post.get("opening_image", {}).get("query"), "top")
+    if source != "card":
+        fill("opening", post.get("opening_image", {}).get("who"), post.get("opening_image", {}).get("query"), "top")
     for i, sec in enumerate(post.get("sections", [])):
         picks = plan["sections"][i] if i < len(plan["sections"]) else []
         for k, img in enumerate(sec.get("images", [])[:2]):
