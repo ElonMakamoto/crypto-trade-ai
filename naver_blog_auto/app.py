@@ -273,6 +273,7 @@ class HistoryWindow:
         ttk.Button(bar, text="📈 지금 순위 확인", command=self.check).pack(side="left")
         ttk.Button(bar, text="🔗 글 열기", command=self.open_post).pack(side="left", padx=6)
         ttk.Button(bar, text="👁 미리보기 열기", command=self.open_preview).pack(side="left")
+        ttk.Button(bar, text="🩺 조회수 진단", style="Accent.TButton", command=self.diagnose).pack(side="left", padx=6)
         ttk.Label(bar, text="  네이버 블로그탭 순위(1페이지 안)와 통합검색 노출을 6시간마다 자동으로 확인해요.",
                   style="Sub.TLabel").pack(side="left")
         self.tree = ttk.Treeview(top, columns=[c[0] for c in self.COLUMNS], show="headings")
@@ -311,6 +312,19 @@ class HistoryWindow:
             page = Path(item["json"]).with_name("미리보기.html")
             if page.exists():
                 open_path(page)
+
+    def diagnose(self):
+        """Why did views drop? The result is written to this account's log."""
+        def run():
+            _local.aid = self.panel.aid
+            print("\n🩺 조회수 진단을 시작해요 (최근 글 검색 확인에 1분쯤 걸려요)...\n")
+            try:
+                import diagnose
+                diagnose.run(self.panel.aid)
+            except Exception as e:
+                print(f"(진단 실패: {e})\n")
+
+        threading.Thread(target=run, daemon=True).start()
 
     def check(self):
         def run():
@@ -642,6 +656,7 @@ class AccountPanel:
                     wait = "" if dry_run else bot.pace_check(self.aid, config.load_account(self.aid))
                     if wait:
                         print(f"🛡 저품질 예방: 이번에는 쉬어요 — {wait}. (끄려면 ⚙ 글 설정 → 저품질 예방 해제)\n")
+                        config.add_run(self.aid, "skipped", wait)
                         return True
                     job = bot.make_post(self.aid)
                     self.app.root.after(0, self.reload_fields)
@@ -659,10 +674,12 @@ class AccountPanel:
                     self.last_job = None
                 ok = True
         except naver.NeedLogin:
+            config.add_run(self.aid, "login", "네이버 로그인이 풀림")
             print("❌ 네이버 로그인이 풀렸어요. 🔑 네이버 로그인을 다시 눌러 주세요.\n")
             self.app.root.after(0, lambda: self.refresh_login("🔴 로그인이 풀렸어요 — 🔑 네이버 로그인을 다시 해 주세요",
                                                               "#c00000"))
         except Exception as e:
+            config.add_run(self.aid, "failed", e)
             print(f"❌ 실패: {e}\n")
             if not isinstance(e, (gemini.GeminiError, naver.EditorError, ValueError, requests.RequestException)):
                 print(traceback.format_exc() + "\n")

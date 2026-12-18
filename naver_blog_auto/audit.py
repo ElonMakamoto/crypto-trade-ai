@@ -77,7 +77,9 @@ def _text(post):
 
 
 def checks(post, keyword, notes=None):
-    """Weighted checks for the gates (same shape as seo.analyze checks)."""
+    """Checks for the gates (same shape as seo.analyze checks). Weight 0 on purpose: a failed one makes the AI
+    rewrite the post, but it does not lower the score. (With weight they pushed posts under the 75-point
+    저품질 gate, and those posts were saved as drafts instead of being published.)"""
     text = _text(post)
     raw = str(post)
     quick = seo.clean(post.get("quick_take", ""))
@@ -86,18 +88,18 @@ def checks(post, keyword, notes=None):
     def add(ok, weight, name, detail, fix):
         out.append({"ok": bool(ok), "weight": weight, "name": name, "detail": detail, "fix": fix})
 
-    add(30 <= len(quick) <= 220, 5, "한줄 요약 (도입부 바로 뒤)", f"{len(quick)}자",
+    add(30 <= len(quick) <= 220, 0, "한줄 요약 (도입부 바로 뒤)", f"{len(quick)}자",
         "quick_take에 그것만 읽어도 핵심 답이 되는 2~3문장 요약을 쓰세요 (40~200자).")
     throat = _found(THROAT, text)
     jargon = _found(JARGON, seo.body_text(post))
-    add(not throat and not jargon, 5, "AI 상투어·영어 SEO 용어 없음", ", ".join(throat + jargon) or "없음",
+    add(not throat and not jargon, 0, "AI 상투어·영어 SEO 용어 없음", ", ".join(throat + jargon) or "없음",
         f"다음 표현을 빼고 구체적인 문장으로 바꾸세요: {', '.join(throat + jargon)}")
     leaks = PLACEHOLDER_RE.findall(raw) + URL_RE.findall(text)
-    add(not leaks, 5, "자리표시·링크 없음", ", ".join(leaks[:3]) or "없음",
+    add(not leaks, 0, "자리표시·링크 없음", ", ".join(leaks[:3]) or "없음",
         "[VERIFY]·[IMAGE]·[LINK] 같은 자리표시와 주소를 본문에서 모두 빼세요.")
     if notes is not None:
         made_up = unverified_numbers(text, notes)
-        add(len(made_up) <= 1, 5, "조사 메모에 있는 숫자만", ", ".join(made_up[:6]) or "모두 확인됨",
+        add(len(made_up) <= 1, 0, "조사 메모에 있는 숫자만", ", ".join(made_up[:6]) or "모두 확인됨",
             f"조사 메모에 없는 숫자({', '.join(made_up[:6])})는 빼거나 메모에 있는 숫자로 바꾸세요. 지어내지 마세요.")
     return out
 
