@@ -29,8 +29,7 @@ SAMPLE = {
     ],
     "summary": ["나이 19~34세", "은행 앱에서 신청", "심사 2~3주", "중도해지 사유 확인"],
     "outro": ["청년도약계좌 조건을 먼저 확인하고 신청 기간에 맞춰 준비하세요."],
-    "tags": ["청년도약계좌", "청년도약계좌조건", "청년도약계좌신청", "청년도약계좌금리", "청년적금", "정부지원금", "청년혜택",
-             "적금추천", "재테크", "사회초년생"],
+    "tags": ["청년도약계좌조건", "청년도약계좌", "청년도약계좌신청", "청년도약계좌금리", "청년적금", "정부지원금", "사회초년생"],
     "thumbnail_title": "청년도약계좌 조건/한 번에 정리",
 }
 
@@ -81,7 +80,7 @@ def browser_test(blocks, tmp):
     for sec in SAMPLE["sections"]:
         assert sec["heading"][:8] in body, f"heading missing: {sec['heading']}"
     assert naver.log_no(url) == "223456789012", url
-    assert len(tags) == 10, tags
+    assert len(tags) == 7, tags
     assert category == "재테크 정보", category
     return f"browser ok ({', '.join(sorted(methods))}; {n_images} images in order)"
 
@@ -94,11 +93,18 @@ STORY_RAW = {
                   "chunks": [["짧은 줄 하나", "짧은 줄 둘"], ["다만 시즌2는 아직 공식 발표되지 않았습니다."]]}
                  for i in range(1, 5)],
     "question": "어떤 커플이 가장 기억에 남나요?", "tags": ["연애전쟁", "이효리", "서장훈", "JTBC", "연애예능"],
+    "summary": ["19커플 중 5커플이 이별을 택했어요", "MC들의 조언이 선택을 갈랐어요", "시즌2는 아직 공식 발표 전이에요"],
+    "share_line": "연애전쟁 19커플의 최종 선택, 3줄로 정리했어요 #연애전쟁",
 }
+STORY_LINKS = [{"url": "https://blog.naver.com/me/223000000001", "title": "연애전쟁 지난 회차 정리",
+                "reason": "지난 회차에서 갈등이 시작된 장면은 이 글에 정리해 뒀어요.", "place": "middle"},
+               {"url": "https://blog.naver.com/me/223000000002", "title": "연애전쟁 MC 반응 모음",
+                "reason": "MC들이 한 말을 회차별로 보고 싶다면 이 글이 도움이 돼요.", "place": "bottom"}]
 
 
 def story_browser_test(tmp):
-    """The 연애 story layout in the stand-in editor: quotation subtitles, captions, footer, no related-post link."""
+    """The 연애 story layout in the stand-in editor: quotation subtitles, captions, 2 internal links in the body
+    (middle and before the 3-line summary, never at the end), the summary, footer."""
     import config
     import naver
     import render
@@ -110,8 +116,8 @@ def story_browser_test(tmp):
         path = tmp / f"story{i}.jpg"
         __import__("PIL.Image", fromlist=["Image"]).new("RGB", (800, 500), (180, 190, 200)).save(path)
         pics.append({"path": path, "caption": "이효리 / 출처: 톱스타뉴스", "place": place})
-    blocks = render.story_blocks(post, pics, {"url": "https://blog.naver.com/me/223000000001", "title": "지난 글"},
-                                 ["톱스타뉴스"])
+    blocks = render.story_blocks(post, pics, {"url": "https://blog.naver.com/me/223000000009", "title": "지난 글"},
+                                 ["톱스타뉴스"], links=STORY_LINKS)
     with naver.Session("selftest", headless=True) as s:
         s.page.goto((config.BASE_DIR / "tests" / "mock_editor.html").resolve().as_uri())
         editor = naver.Editor(s.page)
@@ -124,7 +130,13 @@ def story_browser_test(tmp):
         found_center = s.page.evaluate("""() => [...document.querySelectorAll('.se-content .se-text .se-text-paragraph')]
             .filter(p => p.innerText.trim()).every(p => getComputedStyle(p).textAlign === 'center')""")
     assert len(found["quotes"]) == 4 and "소제목 1" in found["quotes"][0], found["quotes"]
-    assert found["cards"] == 0 and "함께보면" not in found["text"], "no related-post link at the end"
+    assert found["cards"] == 2 and "함께보면" not in found["text"], "2 internal links, no [함께보면 좋은 글]"
+    assert "223000000009" not in found["text"], "the old related_post argument is not used any more"
+    for link in STORY_LINKS:
+        assert link["reason"] in found["text"], link["reason"]
+    text = found["text"]
+    assert text.index(STORY_LINKS[1]["reason"]) < text.index("핵심 3줄 요약") < text.index("어떤 커플이"), \
+        "the last link sits above the 3-line summary and the reader question"
     assert "<b>" not in found["text"] and "</b>" not in found["text"], "no raw HTML tags in the post"
     for must in ("이효리 / 출처: 톱스타뉴스", "무단 전재, 재배포 및 AI학습 이용 금지"):
         assert must in found["text"], must
@@ -133,7 +145,82 @@ def story_browser_test(tmp):
     assert centered, "body text should be centered"
     result = story.check(post, "연애전쟁")
     assert result["checks"], result
-    return f"story ok ({', '.join(sorted(methods))}; 4 quote subtitles, no link card, {n_images} images)"
+    return f"story ok ({', '.join(sorted(methods))}; 4 quote subtitles, 2 internal links, {n_images} images)"
+
+
+def twenty27_test(tmp):
+    """The 2027 Naver search rules: common items from search pages, internal links only from my own posts,
+    3 title candidates, no greeting, 3-line summary, 5-7 hashtags, share line."""
+    import audit
+    import briefing
+    import links
+    import render
+    import story
+    import writer
+
+    assert "AI 브리핑" in audit.briefing_rules() and "AI 브리핑" in writer.system_prompt() and "AI 브리핑" in story.system_prompt()
+    page = ('<a href="https://blog.naver.com/aa/223000000001" class="title_link">청년도약계좌 조건 비용 총정리</a>'
+            '<a href="https://blog.naver.com/aa/223000000001" class="dsc_link">가입 조건과 신청 방법, 주의할 점</a>'
+            '<a href="https://blog.naver.com/bb/223000000002">청년도약계좌 신청 방법과 주의사항</a>'
+            '<a href="https://blog.naver.com/cc/223000000003">청년도약계좌 금리 비교 <b>추천</b></a>'
+            '<a href="https://blog.naver.com/PostView.naver?blogId=x">x</a>')
+    snippets = briefing.parse_snippets(page)
+    assert len(snippets) == 3 and "주의할 점" in snippets[("aa", "223000000001")], snippets
+    found = dict((label, hits) for label, hits, _ in briefing.facets(snippets.values(), "청년도약계좌 조건"))
+    assert found.get("방법·절차") == 2 and found.get("주의사항") == 2 and "기준·조건·대상" not in found, found
+    assert "빠짐없이" in briefing.prompt(briefing.facets(snippets.values())) and "직접 골라" in briefing.prompt([])
+
+    history = [{"keyword": "청년도약계좌 금리", "title": "청년도약계좌 금리 비교", "url": "https://blog.naver.com/me/223000000010"},
+               {"keyword": "강아지 사료", "title": "강아지 사료 추천", "url": "https://blog.naver.com/me/223000000011"},
+               {"keyword": "청년도약계좌 해지", "title": "청년도약계좌 중도해지", "url": "", "draft": True},
+               {"keyword": "청년도약계좌 신청", "title": "청년도약계좌 신청 방법",
+                "url": "https://blog.naver.com/PostView.naver?blogId=me&logNo=223000000012"}]
+    cands = links.candidates("x", "청년도약계좌 조건", items=history, setting="auto")
+    assert [c["url"] for c in cands] == ["https://blog.naver.com/me/223000000012",
+                                         "https://blog.naver.com/me/223000000010"], cands
+    assert links.candidates("x", "청년도약계좌 조건", items=history, setting="off") == []
+    assert "1. 청년도약계좌 신청 방법" in links.prompt(cands) and "http" not in links.prompt(cands)
+    picked = links.resolve({"internal_links": links.picks([{"no": "2", "reason": "금리를 은행별로 비교한 표는 이 글에 있어요"},
+                                                             {"no": 9, "reason": "없는 번호"}])}, cands)
+    assert len(picked) == 1 and picked[0]["url"].endswith("223000000010") and picked[0]["place"] == "middle", picked
+    fallback = links.resolve({"internal_links": []}, cands)
+    assert [x["place"] for x in fallback] == ["middle", "bottom"] and all(x["reason"] for x in fallback), fallback
+    assert links.resolve({"internal_links": [{"no": 1, "reason": "여기 클릭! https://x.y"}]}, cands)[0]["reason"] \
+        in links.DEFAULT_REASONS, "no 클릭 / address in a reason"
+
+    raw = {"title": "청년도약계좌 조건 청년도약계좌 신청까지 한 번에 정리해 드려요",
+           "title_candidates": [{"type": "홈판형", "title": "청년도약계좌 조건, 신청 전 꼭 확인할 4가지"},
+                                {"type": "정보형", "title": "청년도약계좌 조건과 신청 방법 총정리"}, "청년도약계좌 조건 모르면 손해인 이유"],
+           "intro": ["안녕하세요, 여러분! 청년도약계좌 조건은 19~34세예요.", "아래에서 차례로 정리했어요."],
+           "sections": SAMPLE["sections"], "summary": ["나이 19~34세", "은행 앱 신청", "심사 2~3주", "넷째 줄"],
+           "tags": ["청년도약계좌", "청년적금"], "secondary_keywords": ["청년도약계좌 금리", "청년도약계좌 신청", "정부지원금"],
+           "share_line": "청년도약계좌 조건 4가지, 3분이면 끝 https://bit.ly/x", "internal_links": [{"no": 1, "reason": "x"}]}
+    out = writer._normalize(raw, "청년도약계좌 조건")
+    assert out["title"] == "청년도약계좌 조건, 신청 전 꼭 확인할 4가지", out["title"]
+    assert out["intro"][0] == "청년도약계좌 조건은 19~34세예요.", out["intro"]
+    assert len(out["summary"]) == 3 and 5 <= len(out["tags"]) <= 7 and out["tags"][0] == "청년도약계좌조건", out["tags"]
+    assert out["share_line"] == "청년도약계좌 조건 4가지, 3분이면 끝" and out["internal_links"] == [{"no": 1, "reason": "x"}]
+    names = {c["name"]: c["ok"] for c in audit.checks(out, "청년도약계좌 조건")}
+    assert names["제목 후보 3개 → 1개 확정"] and names["제목에 키워드 1번 (반복 없음)"] and names["첫 문장: 인사·잡담 없이 가치부터"]
+    assert not {c["name"]: c["ok"] for c in audit.checks(dict(out, intro=["오늘 날씨가 춥네요. 조건은 이래요."]),
+                                                         "청년도약계좌 조건")}["첫 문장: 인사·잡담 없이 가치부터"]
+    sample_links = [dict(STORY_LINKS[0]), dict(STORY_LINKS[1])]
+    blocks = render.blocks(out, [], sample_links)
+    kinds = [b["type"] for b in blocks]
+    summary_at = next(i for i, b in enumerate(blocks) if b["type"] == "text" and "핵심 3줄 요약" in b["text"])
+    assert kinds.count("link") == 2 and max(i for i, k in enumerate(kinds) if k == "link") < summary_at, kinds
+    assert "함께" not in "".join(b.get("text", "") for b in blocks)
+    # story mode: the list-type title fits, the AI's title stays when it fits, greeting off the opening
+    post = story.normalize(dict(STORY_RAW, opening=[["안녕하세요!", "“제발 헤어져라”"], ["그 커플은 어떤 선택을 했을까요."]]),
+                           "연애전쟁")
+    assert post["intro"][0] == "“제발 헤어져라”" and post["title"] == STORY_RAW["title"], post["intro"]
+    assert story.title_form("연애전쟁 최종 선택 전 꼭 봐야 할 장면 3가지") and len(post["summary"]) == 3
+    page = render.preview(out, [], {"score": 90, "checks": [], "stats": {"chars": 1, "chars_with_spaces": 1}},
+                          "청년도약계좌 조건", [], tmp / "preview2027.html", blocks, [], links=sample_links,
+                          points=[("방법·절차", 2, 3)]).read_text(encoding="utf-8")
+    for must in ("홈판형", "최종 제목", "방법·절차", "외부 유입용 한 줄 멘트", "#청년도약계좌조건"):
+        assert must in page, must
+    return "2027 rules ok (briefing items, internal links, 3 titles, no greeting, 3-line summary, share line)"
 
 
 def image_fallback_test(tmp):
@@ -271,7 +358,10 @@ def run(report=None, browser=True):
         text = "".join(b.get("text", "") for b in render.blocks(quick, []))
         assert text.index("한줄 요약") < text.index("청년도약계좌 조건은?"), text[:200]
         rows = audit.self_audit(quick, "청년도약계좌 조건", {"score": 90}, "19~34세 2~3주")
-        assert len(rows) == 7 and all(s in ("PASS", "FLAG") for s, _, _ in rows), rows
+        assert len(rows) == 11 and all(s in ("PASS", "FLAG") for s, _, _ in rows), rows
+        rows = audit.self_audit(dict(quick, link_topics=["청년도약계좌 금리"]), "청년도약계좌 조건", {"score": 90}, links=[])
+        assert "[내부링크 삽입 위치: 추천 주제] 청년도약계좌 금리" in rows[-2][2], rows[-2]
+        lines.append(twenty27_test(tmp))
         # 조회수 진단: visitor counter parsing, run log, and advisory audit checks never lower the score
         import diagnose
         import keywords as kw_mod

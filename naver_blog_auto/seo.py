@@ -103,7 +103,7 @@ def analyze(post, keyword, must=(), length="auto", n_images=None, notes=None):
     sentences = [s.strip() for s in re.split(r"(?<=[.!?。])\s+|\n", body) if len(s.strip()) > 15]
     repeated = len(sentences) - len(set(sentences))
     tags = [t for t in post.get("tags", []) if t]
-    tag_ok = 8 <= len(tags) <= 15 and any(keywords.squash(keyword) == keywords.squash(t) for t in tags)
+    tag_ok = 5 <= len(tags) <= 7 and any(keywords.squash(keyword) == keywords.squash(t) for t in tags)
 
     checks = []
 
@@ -134,8 +134,8 @@ def analyze(post, keyword, must=(), length="auto", n_images=None, notes=None):
     check(len(long_paras) <= 1 and repeated == 0, 5, "짧은 문단·반복 문장 없음",
           f"긴 문단 {len(long_paras)}개, 반복 문장 {repeated}개",
           "230자가 넘는 문단은 2~3문장씩 나누고, 같은 문장을 반복하지 마세요.")
-    check(tag_ok, 5, "태그 8~15개 (메인 키워드 포함)", f"{len(tags)}개",
-          f"태그를 10개로 맞추고 '{keywords.squash(keyword)}'를 넣으세요.")
+    check(tag_ok, 5, "해시태그 5~7개 (메인 키워드 포함)", f"{len(tags)}개",
+          f"해시태그를 5~7개로 맞추고 '{keywords.squash(keyword)}'를 넣으세요.")
     import audit
 
     checks += audit.checks(post, keyword, notes)

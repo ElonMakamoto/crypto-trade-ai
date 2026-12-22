@@ -7,9 +7,12 @@ every post is written. A copy at %APPDATA%\\NaverBlogAuto\\skill.md overrides th
 import json
 import re
 
+import audit
+import briefing
 import config
 import gemini
 import keywords
+import links
 import seo
 
 MAX_REVISIONS = 2
@@ -24,9 +27,7 @@ def system_prompt():
         text = re.sub(r"^---.*?---\s*", "", path.read_text(encoding="utf-8"), flags=re.S)  # drop the front matter
     except OSError:
         text = ""
-    import audit
-
-    return audit.with_rules(text)  # + the blog SEO editor rules (skills/blog-seo-editor)
+    return audit.with_rules(text)  # + the editor rules and the 2027 Naver search rules
 
 
 def label(kind, value):
@@ -169,18 +170,24 @@ FORMAT = """JSON으로만 답하세요. 형식:
  "search_intent": "정보형|방법형|비교형|구매형|이슈형 중 하나",
  "angle": "이 글이 주는 핵심 답 한 문장",
  "style": "실제로 쓴 글 스타일", "tone": "실제로 쓴 말투",
- "title": "제목",
- "intro": ["주의: 공감되는 상황·뜻밖의 사실 (메인 키워드 포함)", "흥미: 왜 중요한지 구체적인 사실", "욕구→행동: 다 읽으면 알게 되는 것, 본문으로 넘어가기"],
+ "title_candidates": [{"type": "홈판형", "title": "숫자·리스트·문제 해결형 (꼭 확인할 N가지 / N가지 기준 / TOP N)"},
+                      {"type": "정보형", "title": "무엇을 정리했는지 한눈에 보이는 제목"},
+                      {"type": "후킹형", "title": "궁금증·문제 해결형 제목"}],
+ "title": "위 후보 중 클릭률이 가장 높을 제목 그대로 (메인 키워드 딱 1번)",
+ "intro": ["첫 1~2문장: 인사·날씨·잡담 없이 [작성자 실적·차별점](있으면) 또는 이 글을 끝까지 읽으면 얻는 핵심 이득을 바로 (메인 키워드 포함)", "왜 중요한지 구체적인 사실", "무엇을 어떤 순서로 정리했는지, 본문으로 넘어가기"],
  "quick_take": "한줄 요약: 도입부 바로 뒤에 들어갈, 그것만 읽어도 답이 되는 2~3문장 (40~200자)",
  "primary_keyword": "핵심 검색어", "secondary_keywords": ["보조 검색어 3~8개"],
  "sections": [
-   {"heading": "소제목", "paragraphs": ["문단", "문단"], "bullets": ["목록 항목 (없으면 빈 배열)"],
-    "image": {"query_en": "English words for a REAL photo of what this section is about (specific names)", "points": ["카드 문구 1", "카드 문구 2"],
+   {"heading": "질문형 또는 핵심 요약형 소제목", "paragraphs": ["두괄식: 결론 한 문장으로 시작 → 근거·기준·숫자·예시", "문단"], "bullets": ["목록 항목 (없으면 빈 배열)"],
+    "image": {"query_en": "English words for a REAL photo of what this section is about (specific names)", "points": ["카드 문구 1 (본문에 이미 쓴 핵심만)", "카드 문구 2"],
               "caption": "사진 아래 설명 한 문장 (키워드 자연스럽게)"}}
  ],
- "summary": ["한눈에 정리 1", "2", "3"],
- "outro": ["마무리 문단"],
- "tags": ["태그 10개, 띄어쓰기·# 없이"],
+ "summary": ["핵심 3줄 요약 1 (40자 안팎)", "2", "3"],
+ "outro": ["마무리 1~2문장 + 과하지 않은 행동 유도 1문장 (댓글로 생각 나누기·저장해 두기 — 공감·이웃추가 부탁 금지)"],
+ "tags": ["추천 해시태그 5~7개, 띄어쓰기·# 없이"],
+ "internal_links": [{"no": 1, "reason": "[내 블로그의 관련 글] 번호와, 그 글을 눌러 볼 구체적인 이유 한 문장 (없으면 빈 배열)"}],
+ "link_topics": ["관련 글이 없을 때만: 다음에 쓰면 이 글과 이어질 주제 2개"],
+ "share_line": "인스타그램 등에서 이 글로 들어오게 하는 짧은 공유 멘트 한 줄 (50자 안팎, 주소 없이)",
  "related_used": ["본문에 실제로 넣은 연관검색어들"],
  "photos": {"top": "English photo search words for the MAIN subject itself (e.g. the product, place, food, person or event by name)",
             "middle": "English words for a related real photo for the middle", "end": "English words for a real photo to close the post"},
@@ -213,11 +220,20 @@ def _settings_text(account, n_images):
         f"[분량] 공백 제외 {min_chars:,}자 이상 (공백 포함 약 {int(min_chars * 1.25):,}자 이상)"
         f"{' — 키워드에 맞게 더 길게 써도 됨' if is_auto(length) else ''}\n"
         f"[글쓴이] {account.get('PERSONA') or ('40대 여성 블로거, 살림하고 이것저것 꼼꼼히 찾아보는 사람' if account.get('TONE') == 'mom40' else '정보를 꼼꼼히 정리해 주는 블로거')}\n"
+        f"{authority_text(account)}"
         f"[내 메모 — 실제 경험·사실, 이것만 경험으로 쓸 수 있음]\n{account.get('MEMO') or '없음'}\n"
         f"[이미지] 글 맨 위·중간·맨 끝에 글 내용과 관련된 실제 사진이 들어감 (photos에 정확한 검색어) "
         f"→ 소제목은 4~6개\n"
         f"[이미지 스타일] {'자동 — 글에 어울리게' if is_auto(account.get('IMAGE_STYLE')) else account['IMAGE_STYLE']}"
     )
+
+
+def authority_text(account):
+    """[작성자 실적·차별점]: what the first 1-2 sentences may show (never made up)."""
+    proof = (account.get("AUTHORITY") or "").strip()
+    if proof:
+        return f"[작성자 실적·차별점 — 첫 1~2문장에 바로 보여 주기, 여기 있는 것만] {proof}\n"
+    return "[작성자 실적·차별점] 없음 → 첫 1~2문장에 이 글을 끝까지 읽으면 얻는 핵심 이득을 선언 (경력·숫자 지어내기 금지)\n"
 
 
 def _normalize(post, keyword):
@@ -230,8 +246,9 @@ def _normalize(post, keyword):
     out["quick_take"] = re.sub(r"\s+", " ", str(post.get("quick_take", ""))).strip()
     out["primary_keyword"] = str(post.get("primary_keyword") or keyword).strip()
     out["secondary_keywords"] = strings(post.get("secondary_keywords"))[:8]
-    out["title"] = re.sub(r"\s+", " ", str(post.get("title", ""))).strip()
-    out["intro"] = strings(post.get("intro"))
+    out["title"] = re.sub(r"\s+", " ", seo.clean(str(post.get("title", "")))).strip()
+    out["title_candidates"] = audit.title_candidates(post.get("title_candidates"))
+    out["intro"], out["greeting_removed"] = audit.drop_greeting(strings(post.get("intro")), keyword)
     out["sections"] = []
     for s in post.get("sections") or []:
         if not isinstance(s, dict) or not str(s.get("heading", "")).strip():
@@ -242,44 +259,54 @@ def _normalize(post, keyword):
             "bullets": strings(s.get("bullets")),
             "image": {"query_en": str(image.get("query_en", "")).strip(), "points": strings(image.get("points"))[:3],
                       "caption": str(image.get("caption", "")).strip()}})
-    out["summary"] = strings(post.get("summary"))[:5]
+    out["summary"] = strings(post.get("summary"))[:3]  # 핵심 3줄 요약
     out["faq"] = []  # no Q&A section
     out["outro"] = strings(post.get("outro"))
     tags = [re.sub(r"[\s#]", "", t) for t in strings(post.get("tags"))]
     main = keywords.squash(keyword)
-    tags = list(dict.fromkeys([main] + [t for t in tags if t]))[:12]
-    out["tags"] = tags
+    extra = [keywords.squash(x) for x in out["secondary_keywords"]]  # only to reach 5 tags
+    tags = list(dict.fromkeys([main] + [t for t in tags if t]))
+    out["tags"] = list(dict.fromkeys(tags + [t for t in extra if t and len(t) <= 20]))[:max(5, min(7, len(tags)))]
+    out["internal_links"] = links.picks(post.get("internal_links"))
+    out["link_topics"] = strings(post.get("link_topics"))[:3]
+    out["share_line"] = one_line(post.get("share_line"))
     out["related_used"] = strings(post.get("related_used"))
     out["thumbnail_title"] = str(post.get("thumbnail_title") or out["title"]).strip()
     photos = post.get("photos") if isinstance(post.get("photos"), dict) else {}
     out["photos"] = {k: str(photos.get(k, "")).strip() for k in ("top", "middle", "end")}
     if out["image_style"] not in ("minimal", "pastel", "dark", "memo", "magazine"):
         out["image_style"] = None
-    import audit
-
+    out["title"] = audit.settle_title(out, keyword, 22, 42, front=True)
     return audit.scrub(out)
 
 
-def write(keyword, must, extra, notes, account, n_images):
+def one_line(value, limit=120):
+    """The share line: one line, no address (the app adds the post's own address when copying)."""
+    text = re.sub(r"https?://\S+|www\.\S+", "", seo.clean(str(value or "")))
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def write(keyword, must, extra, notes, account, n_images, context=""):
     prompt = (
         f"[메인 키워드] {keyword}\n"
         f"[반드시 넣을 연관검색어 — 네이버·구글에서 실제로 검색되는 말, 원래 형태 그대로 모두 넣기]\n"
         f"{', '.join(must) if must else '(수집 실패 — 사람들이 실제로 검색할 연관검색어 6개를 직접 정해서 넣고 related_used에 적기)'}\n"
         f"[추가 연관검색어 — 본문 곳곳에 자연스럽게]\n{', '.join(extra) or '없음'}\n"
-        f"{_settings_text(account, n_images)}\n\n"
+        f"{_settings_text(account, n_images)}\n{context}\n"
         f"[조사 메모 — 사실은 여기서만]\n{notes or '조사 메모 없음: 확실히 아는 일반 상식만 쓰고, 날짜·금액처럼 바뀌는 정보는 확인 방법을 안내'}\n\n"
-        "스킬의 작성 순서와 품질 검사를 지켜 네이버 블로그 글을 쓰세요. 무엇보다 사람이 쓴 것처럼 자연스럽게: "
+        "스킬의 작성 순서와 품질 검사, 2027 네이버 검색 편집 규칙을 지켜 네이버 블로그 글을 쓰세요. "
+        "첫 문장부터 인사 없이 핵심으로 시작하세요. 무엇보다 사람이 쓴 것처럼 자연스럽게: "
         "실제 블로거가 친구에게 설명하듯 흐름이 이어지게, 문장 길이를 섞고, 같은 어미를 반복하지 말고, 키워드는 "
         "티 나지 않게 넣으세요. Q&A(자주 묻는 질문) 부분은 쓰지 않습니다. 최근 소식이 있으면 도입부에서 먼저 "
         f"짚어 주세요.\n{FORMAT}")
     return _normalize(gemini.generate_json(prompt, system=system_prompt(), temperature=0.8), keyword)
 
 
-def revise(post, keyword, must, notes, account, n_images, issues):
+def revise(post, keyword, must, notes, account, n_images, issues, context=""):
     prompt = (
         f"아래 네이버 블로그 글(JSON)을 고쳐 주세요. 메인 키워드: {keyword}\n"
         f"반드시 넣을 연관검색어: {', '.join(must) or '없음'}\n"
-        f"{_settings_text(account, n_images)}\n\n"
+        f"{_settings_text(account, n_images)}\n{context}\n"
         "[고칠 점 — 모두 해결]\n" + "\n".join(f"- {i}" for i in issues) +
         f"\n\n[조사 메모 — 새 사실은 여기서만]\n{notes or '없음'}\n\n"
         f"[지금 글]\n{json.dumps(post, ensure_ascii=False)}\n\n"
@@ -317,11 +344,17 @@ def generate(aid, account, keyword=None):
     else:
         print("   (네이버·구글에 연결하지 못해 AI가 연관검색어를 직접 정합니다)")
     must, extra = ranked[:6], ranked[6:14]
+    points = briefing.points(keyword)
+    print("🧩 AI 브리핑·상위 글 공통 항목: " + (", ".join(briefing.labels(points)) or "가져오지 못함 → AI가 직접 구성"))
+    cands = links.candidates(aid, keyword, account.get("TOPIC"))
+    if links.enabled(account):
+        print(f"🔗 내 블로그 관련 글 {len(cands)}개" + (": " + ", ".join(c["title"][:20] for c in cands[:3]) if cands else ""))
+    context = briefing.prompt(points) + links.prompt(cands)
     print("📚 최신 정보 조사 중 (구글 검색 + 뉴스)...")
     notes = research(keyword, ranked)
     n_images = image_count(account) or 5
     print("✍ 글 쓰는 중...")
-    post = write(keyword, must, extra, notes, account, n_images)
+    post = write(keyword, must, extra, notes, account, n_images, context)
     must = must or post["related_used"][:6]
     length = account.get("LENGTH", config.AUTO)
     result = seo.analyze(post, keyword, must, length, notes=notes)
@@ -336,13 +369,14 @@ def generate(aid, account, keyword=None):
         if result["score"] >= GOOD_SCORE and copy <= COPY_LIMIT:
             break
         print(f"🔧 SEO 보완 ({attempt + 1}/{MAX_REVISIONS}): " + " / ".join(i[:40] for i in issues))
-        post = revise(post, keyword, must, notes, account, n_images, issues)
+        post = revise(post, keyword, must, notes, account, n_images, issues, context)
         result = seo.analyze(post, keyword, must, length, notes=notes)
         print(seo.report(result))
         if result["score"] >= best[0]:
             best = (result["score"], post, result)
     _, post, result = best
-    return {"keyword": keyword, "related": rel, "must": must, "notes": notes, "post": post, "seo": result}
+    return {"keyword": keyword, "related": rel, "must": must, "notes": notes, "post": post, "seo": result,
+            "briefing": points, "link_candidates": cands}
 
 
 def _name_parts(text):
