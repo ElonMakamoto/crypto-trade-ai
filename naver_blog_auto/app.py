@@ -274,6 +274,7 @@ class HistoryWindow:
         ttk.Button(bar, text="🔗 글 열기", command=self.open_post).pack(side="left", padx=6)
         ttk.Button(bar, text="👁 미리보기 열기", command=self.open_preview).pack(side="left")
         ttk.Button(bar, text="🩺 조회수 진단", style="Accent.TButton", command=self.diagnose).pack(side="left", padx=6)
+        ttk.Button(bar, text="📋 공유 멘트 복사", command=self.copy_share).pack(side="left")
         ttk.Label(bar, text="  네이버 블로그탭 순위(1페이지 안)와 통합검색 노출을 6시간마다 자동으로 확인해요.",
                   style="Sub.TLabel").pack(side="left")
         self.tree = ttk.Treeview(top, columns=[c[0] for c in self.COLUMNS], show="headings")
@@ -312,6 +313,25 @@ class HistoryWindow:
             page = Path(item["json"]).with_name("미리보기.html")
             if page.exists():
                 open_path(page)
+
+    def copy_share(self):
+        """The post's one-line share message + its address, for Instagram and other places (외부 유입)."""
+        item = self.selected()
+        if not item:
+            messagebox.showinfo(APP_NAME, "목록에서 글을 하나 고르세요.", parent=self.top)
+            return
+        line = item.get("share_line", "")
+        if not line and item.get("json"):
+            try:
+                import json
+
+                line = json.loads(Path(item["json"]).read_text(encoding="utf-8"))["post"].get("share_line", "")
+            except (OSError, ValueError, KeyError, TypeError):
+                line = ""
+        text = "\n".join(x for x in (line or item.get("title", ""), item.get("url", "")) if x)
+        self.top.clipboard_clear()
+        self.top.clipboard_append(text)
+        messagebox.showinfo(APP_NAME, f"복사했어요. 인스타그램 등에 붙여 넣으세요.\n\n{text}", parent=self.top)
 
     def diagnose(self):
         """Why did views drop? The result is written to this account's log."""
@@ -435,6 +455,10 @@ class AccountPanel:
         pair("사진 장수", choice_box(tab, "IMAGE_COUNT", self.vars["IMAGE_COUNT"]))
         pair("글쓴이 소개", ttk.Entry(tab, textvariable=self.vars["PERSONA"]), 2)
         r += 1
+        pair("내 글 링크", choice_box(tab, "INTERNAL_LINKS", self.vars["INTERNAL_LINKS"]))
+        ttk.Label(tab, text="내 블로그의 관련 글을 본문 중간·아래에 이어 줘요 (글 끝 '함께 보면 좋은 글' 목록은 없음)",
+                  style="Sub.TLabel", wraplength=330).grid(row=r, column=2, columnspan=2, sticky="w", padx=10)
+        r += 1
         pair("글 형식", choice_box(tab, "FORMAT", self.vars["FORMAT"]))
         safe = ttk.Frame(tab)
         ttk.Checkbutton(safe, text="🛡 저품질 예방", variable=self.vars["SAFE_MODE"], onvalue="1", offvalue="").pack(side="left")
@@ -487,10 +511,14 @@ class AccountPanel:
         self.memo_text.insert("1.0", values["MEMO"])
         self.app.register_text(self.memo_text)
         self.memo_text.pack(fill="x", pady=(2, 4))
+        ttk.Label(tab, text="내 경험·실적 (선택) — 글 첫 문장에 바로 보여 줄 전문성·숫자. 예) 10년차 간호사, 연애 상담 500건. "
+                            "비워 두면 글의 핵심 이득으로 시작해요 (없는 경력은 지어내지 않아요)",
+                  style="Sub.TLabel", wraplength=760).pack(anchor="w", pady=(6, 0))
+        ttk.Entry(tab, textvariable=self.vars["AUTHORITY"]).pack(fill="x", pady=(2, 6))
         ttk.Button(tab, text="💾 저장", style="Accent.TButton", command=self.save).pack(anchor="w")
 
     def all_auto(self):
-        for kind in ("TOPIC", "LENGTH", "IMAGE_STYLE", "IMAGE_SOURCE", "IMAGE_COUNT"):
+        for kind in ("TOPIC", "LENGTH", "IMAGE_STYLE", "IMAGE_SOURCE", "IMAGE_COUNT", "INTERNAL_LINKS"):
             self.vars[kind].set(config.AUTO)
         self.vars["STYLE"].set("honest_review")
         self.vars["TONE"].set("mom40")

@@ -67,6 +67,7 @@ CHOICES = {
         "card": "디자인 카드만",
     },
     "IMAGE_COUNT": {AUTO: "🤖 자동 (4~6장)", "4": "4장", "5": "5장", "6": "6장"},
+    "INTERNAL_LINKS": {AUTO: "🤖 자동 (관련 글이 있으면 본문 중간·아래 2개)", "off": "넣지 않기"},
     "PUBLISH": {"publish": "바로 발행", "draft": "임시저장만 (확인 후 직접 발행)"},
     "FORMAT": {"story": "기사형 — 짧은 줄·인용구 소제목·사진 많이 (기본)", "seo": "SEO 정보형 (예전 방식)"},
 }
@@ -93,6 +94,8 @@ ACCOUNT_DEFAULTS = {
     "TOPIC_DETAIL": "",  # e.g. "30대 직장인 재테크", or the topic the AI picked
     "PERSONA": "",  # who is writing: "10년차 직장인, 두 아이 아빠" (optional)
     "MEMO": "",  # real experiences / facts the writer may use (optional)
+    "AUTHORITY": "",  # the writer's proof for the first sentence: "10년차 간호사", "연애 상담 500건" (optional)
+    "INTERNAL_LINKS": AUTO,  # links to this blog's own related posts in the body (links.py); "off" = none
     "STYLE": "honest_review",
     "TONE": "mom40",
     "CATEGORY": "",  # blog category to post in; empty = the AI picks the best fitting one

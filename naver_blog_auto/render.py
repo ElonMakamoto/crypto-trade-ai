@@ -42,6 +42,27 @@ def quick_html(text):
             f'<p style="{CENTER}"><span style="{BODY_STYLE}">{inline(text)}</span></p>')
 
 
+SUMMARY_TITLE = "📝 핵심 3줄 요약"
+
+
+def summary_html(lines):
+    return (f'<p style="{CENTER}"><span style="{BODY_STYLE}"><b>{SUMMARY_TITLE}</b></span></p>' +
+            "".join(f'<p style="{CENTER}"><span style="{BODY_STYLE}">✔ {inline(x)}</span></p>' for x in lines))
+
+
+def link_spots(n_sections, links):
+    """{section index: [links]}: the first link after the middle section, the second after the last one (so it
+    sits above the 3-line summary, never at the very end of the post)."""
+    spots = {}
+    if not n_sections:
+        return spots
+    middle = max(0, (n_sections - 1) // 2)
+    for item in links or []:
+        at = middle if item.get("place") == "middle" else n_sections - 1
+        spots.setdefault(at, []).append(item)
+    return spots
+
+
 class Builder:
     """Collects text pieces and images in reading order; neighbouring text becomes one paste."""
 
@@ -75,9 +96,17 @@ class Builder:
         if items:
             self.text(GAP, "")
 
+    def link(self, item):
+        """An internal link: the reason to open it, then the post as a link card."""
+        reason = "👉 " + item["reason"]
+        self.text(para_html(reason), reason)
+        self.blocks.append({"type": "link", "url": item["url"], "title": item.get("title", "")})
+        self.text(GAP, "")
 
-def blocks(post, images):
-    """-> [{"type": "text", "html", "text"} | {"type": "image", "path", "caption"}] in reading order."""
+
+def blocks(post, images, links=()):
+    """-> [{"type": "text", "html", "text"} | {"type": "image", "path", "caption"} | {"type": "link", "url", "title"}]
+    in reading order. links: this blog's own related posts (links.resolve), put in the middle and lower body."""
     by_place = {}
     for item in images:
         place = item["place"]
@@ -88,14 +117,17 @@ def blocks(post, images):
     b.paragraphs(post.get("intro", []))
     if post.get("quick_take"):
         b.text(quick_html(post["quick_take"]) + GAP, "📌 한줄 요약\n" + seo.clean(post["quick_take"]) + "\n")
+    spots = link_spots(len(post.get("sections", [])), links)
     for i, sec in enumerate(post.get("sections", [])):
         b.heading(sec["heading"])
         if ("section", i) in by_place:
             b.image(by_place[("section", i)])
         b.paragraphs(sec.get("paragraphs", []))
         b.bullets(sec.get("bullets", []), "•")
+        for item in spots.get(i, []):
+            b.link(item)
     if post.get("summary") or "summary" in by_place:
-        b.heading("한눈에 정리")
+        b.heading("핵심 3줄 요약")
         if "summary" in by_place:
             b.image(by_place["summary"])
         b.bullets(post.get("summary", []))
@@ -128,6 +160,7 @@ main p {{ margin:0; }}
 <div>연관검색어: {related}</div>
 <div class="tags">{tags}</div>
 <div>{meta}</div>
+<div>{plan}</div>
 <div>{audit}</div>
 </div>
 <h1>{title}</h1>
@@ -149,9 +182,11 @@ def short_lines_html(chunk):
     return "".join(para_html(line) for line in chunk.split("\n") if line.strip()) + GAP
 
 
-def story_blocks(post, images, related_post=None, outlets=(), love=True):
+def story_blocks(post, images, related_post=None, outlets=(), love=True, links=()):
     """The reference layout: photo + caption, quote/question/context opening, 4-5 sections with a quotation
-    subtitle and photos, a reader question, and the image-source footer (no link to other posts)."""
+    subtitle and photos (links to this blog's related posts after the middle and the last section), the 3-line
+    summary, a reader question, and the image-source footer. related_post is no longer used: no
+    '[함께보면 좋은 글]' at the end."""
     by_place = {}
     for item in images:
         place = item["place"]
@@ -173,6 +208,7 @@ def story_blocks(post, images, related_post=None, outlets=(), love=True):
     chunks(post.get("intro", []))
     if post.get("quick_take"):
         b.text(quick_html(post["quick_take"]) + GAP, "📌 한줄 요약\n" + seo.clean(post["quick_take"]) + "\n")
+    spots = link_spots(len(post.get("sections", [])), links)
     for i, sec in enumerate(post.get("sections", [])):
         b.text(GAP, "")  # 2 empty lines before the subtitle (the last chunk already ends with one)
         b.blocks.append({"type": "quote", "text": seo.clean(sec["heading"])})
@@ -185,9 +221,14 @@ def story_blocks(post, images, related_post=None, outlets=(), love=True):
         if ("section_mid", i) in by_place:
             image(by_place[("section_mid", i)])
         chunks(paras[half:])
+        for item in spots.get(i, []):
+            b.link(item)
     if "outro" in by_place:
         b.text(GAP, "")
         image(by_place["outro"])
+    if post.get("summary"):
+        b.text(summary_html(post["summary"]) + GAP,
+               SUMMARY_TITLE + "\n" + "\n".join("✔ " + seo.clean(x) for x in post["summary"]) + "\n")
     if post.get("question"):
         chunks([post["question"]])
     sources = ", ".join(outlets) or "각 방송사"
@@ -199,7 +240,14 @@ def story_blocks(post, images, related_post=None, outlets=(), love=True):
     return b.blocks
 
 
-def preview(post, images, result, keyword, related, dest, page_blocks=None, audit_rows=None):
+def plan_html(post, links=None, points=None):
+    """The 2027 output: title candidates, common items, internal links, hashtags and the share line."""
+    import audit
+
+    return "<br>".join(html.escape(line.strip()) for line in audit.plan_lines(post, links, points))
+
+
+def preview(post, images, result, keyword, related, dest, page_blocks=None, audit_rows=None, links=None, points=None):
     """A preview page (open it in any browser) with the post as it will look and the SEO checklist."""
     body = []
     for block in page_blocks or blocks(post, images):
@@ -221,6 +269,7 @@ def preview(post, images, result, keyword, related, dest, page_blocks=None, audi
         tags="".join(f"<span>#{html.escape(t)}</span>" for t in post.get("tags", [])), body="\n".join(body),
         meta=html.escape(f"검색 의도: {post.get('search_intent') or '-'} · 핵심어: {post.get('primary_keyword') or keyword}"
                          f" · 보조어: {', '.join(post.get('secondary_keywords') or []) or '-'}"),
+        plan=plan_html(post, links, points),
         audit="<br>".join(f'<span class="{"ok" if s == "PASS" else "warn"}">{s}</span> {html.escape(i)}: '
                           f'{html.escape(str(d))}' for s, i, d in audit_rows or []))
     dest.write_text(page, encoding="utf-8")

@@ -15,9 +15,16 @@ import config
 import audit
 import images
 import keywords
+import links
 import naver
 import render
 import writer
+
+
+def show_plan(post, link_items, points, account):
+    """The 2027 output in the log: title candidates, common items, internal links, hashtags, share line."""
+    for line in audit.plan_lines(post, link_items, points, links_off=not links.enabled(account)):
+        print(line)
 
 
 def make_story_post(aid, account, keyword=None):
@@ -29,18 +36,23 @@ def make_story_post(aid, account, keyword=None):
     out_dir = config.output_dir(aid) / f"{datetime.now():%Y%m%d-%H%M}_{images.slug(keyword)}"
     out_dir.mkdir(parents=True, exist_ok=True)
     pics = images.make_story(post, keyword, account, out_dir, result["sources"], seed=f"{aid}{time.time()}")
-    related = None  # no [함께보면 좋은 글] link at the end
+    # this blog's own related posts, in the body (no [함께보면 좋은 글] list at the end)
+    link_items = links.resolve(post, result.get("link_candidates") or [])
     photo_outlets = list(dict.fromkeys(p["caption"].split("출처: ", 1)[1] for p in pics if "출처: " in p["caption"]))
-    blocks = render.story_blocks(post, pics, related, photo_outlets or post.get("sources_used") or result["outlets"][:3],
-                                 love=config.is_love(account.get("TOPIC")))
+    blocks = render.story_blocks(post, pics, None, photo_outlets or post.get("sources_used") or result["outlets"][:3],
+                                 love=config.is_love(account.get("TOPIC")), links=link_items)
     final = result["seo"]
     final["checks"].append({"ok": 8 <= len(pics) <= 10, "weight": 0, "name": "사진 8~10장", "detail": f"{len(pics)}장",
                             "fix": ""})
-    rows = audit.self_audit(post, keyword, final, result["notes"], mode="story")
+    off = not links.enabled(account)
+    rows = audit.self_audit(post, keyword, final, result["notes"], mode="story", links=link_items, links_off=off)
     print(audit.report(rows))
-    page = render.preview(post, pics, final, keyword, result["outlets"], out_dir / "미리보기.html", blocks, rows)
+    show_plan(post, link_items, result.get("briefing"), account)
+    page = render.preview(post, pics, final, keyword, result["related"]["ranked"] or result["outlets"],
+                          out_dir / "미리보기.html", blocks, rows, links=link_items, points=result.get("briefing"))
     job = {"aid": aid, "keyword": keyword, "post": post, "seo": final, "related": result["related"], "must": [],
-           "notes": result["notes"], "sources": result["sources"], "related_post": related,
+           "notes": result["notes"], "sources": result["sources"], "links": link_items,
+           "briefing": result.get("briefing") or [],
            "images": [{"path": str(p["path"]), "caption": p["caption"], "place": p["place"]} for p in pics],
            "blocks": blocks, "preview": str(page), "dir": str(out_dir), "topic": account["TOPIC"], "audit": rows}
     (out_dir / "post.json").write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -59,17 +71,21 @@ def make_post(aid, keyword=None):
     out_dir = config.output_dir(aid) / f"{datetime.now():%Y%m%d-%H%M}_{images.slug(keyword)}"
     out_dir.mkdir(parents=True, exist_ok=True)
     pics = images.make(post, keyword, account, out_dir, seed=f"{aid}{time.time()}")
-    blocks = render.blocks(post, pics)
+    link_items = links.resolve(post, result.get("link_candidates") or [])
+    blocks = render.blocks(post, pics, link_items)
     from seo import analyze
 
     final = analyze(post, keyword, result["must"], account.get("LENGTH", config.AUTO), n_images=len(pics),
                     notes=result["notes"])
-    rows = audit.self_audit(post, keyword, final, result["notes"])
+    rows = audit.self_audit(post, keyword, final, result["notes"], links=link_items,
+                            links_off=not links.enabled(account))
     print(audit.report(rows))
+    show_plan(post, link_items, result.get("briefing"), account)
     page = render.preview(post, pics, final, keyword, result["related"]["ranked"], out_dir / "미리보기.html",
-                          audit_rows=rows)
+                          audit_rows=rows, links=link_items, points=result.get("briefing"))
     job = {"aid": aid, "keyword": keyword, "post": post, "seo": final, "related": result["related"],
-           "must": result["must"], "notes": result["notes"],
+           "must": result["must"], "notes": result["notes"], "links": link_items,
+           "briefing": result.get("briefing") or [],
            "images": [{"path": str(p["path"]), "caption": p["caption"], "place": p["place"]} for p in pics],
            "blocks": blocks, "preview": str(page), "dir": str(out_dir), "topic": account.get("TOPIC"), "audit": rows}
     (out_dir / "post.json").write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -152,10 +168,15 @@ def publish_job(job):
         "keyword": job["keyword"], "title": job["post"]["title"], "url": result["url"], "log_no": result["log_no"],
         "draft": result["draft"], "blog_id": result["blog_id"], "score": job["seo"]["score"], "chars": job["seo"]["stats"]["chars"],
         "images": result["images"], "json": str(Path(job["dir"]) / "post.json"), "gate": problems,
+        "topic": job.get("topic") or account.get("TOPIC"), "tags": job["post"].get("tags", []),
+        "share_line": job["post"].get("share_line", ""), "links": [x["url"] for x in job.get("links") or []],
         "blog_rank": None, "main_page": None, "rank_checked": ""})
     config.add_run(aid, "draft" if result["draft"] else "published", " / ".join(problems))
     if result["url"]:
         print(f"✅ 발행 완료: {result['url']}")
+        if job["post"].get("share_line"):
+            print(f"📣 인스타그램 등에 올릴 멘트: {job['post']['share_line']} {result['url']}")
+            print("   (📈 올린 글·검색 노출 → 📋 공유 멘트 복사)")
     return result
 
 

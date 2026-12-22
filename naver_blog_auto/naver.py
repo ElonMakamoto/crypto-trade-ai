@@ -569,15 +569,6 @@ class Editor:
         const all = document.querySelectorAll(sel_); if (!all.length) return true;
         return !!(all[all.length - 1].compareDocumentPosition(comp) & Node.DOCUMENT_POSITION_FOLLOWING); }"""
 
-    def caret_after(self, selector):
-        """Cursor into a text line below the last `selector` component (adds one if needed)."""
-        for keys in ([], ["ArrowDown"], ["ArrowDown"], ["End", "Enter"]):
-            for key in keys:
-                self.page.keyboard.press(key)
-            if self.frame.evaluate(self.CARET_AFTER, selector):
-                return True
-        return False
-
     MARK_AFTER = """(sel_) => {
         document.querySelectorAll('[data-nba-next]').forEach(e => e.removeAttribute('data-nba-next'));
         const all = document.querySelectorAll(sel_); const last = all[all.length - 1];
@@ -587,9 +578,12 @@ class Editor:
         if (p) { p.setAttribute('data-nba-next', '1'); return true; } return false; }"""
 
     def leave_quote(self):
-        """After typing a quotation subtitle: get the cursor into a text line below it. Tries the line below
-        (clicking it), the arrow keys (quote text -> source line -> below), then Enter for a new line."""
-        sel = ".se-component.se-quotation"
+        """After typing a quotation subtitle: get the cursor into a text line below it."""
+        return self.caret_below(".se-component.se-quotation")
+
+    def caret_below(self, sel):
+        """Cursor into a text line below the last `sel` component (a quotation subtitle or a link card). Tries the
+        line below (clicking it), the arrow keys (quote text -> source line -> below), then Enter for a new line."""
         if self.frame.evaluate(self.CARET_AFTER, sel):
             return True
         if self.frame.evaluate(self.MARK_AFTER, sel):
@@ -655,7 +649,8 @@ class Editor:
         while self.count(".se-component.se-oglink") <= before and time.time() < end:
             self.page.wait_for_timeout(300)
         if self.count(".se-component.se-oglink") > before:
-            self.caret_after(".se-component.se-oglink")
+            if not self.caret_below(".se-component.se-oglink"):
+                print("   ⚠ 링크 카드 다음 줄로 커서를 옮기지 못했어요")
             return "card"
         self.page.keyboard.press("Enter")
         return "plain-link"
