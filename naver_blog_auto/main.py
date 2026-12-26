@@ -13,6 +13,7 @@ from datetime import datetime
 
 import config
 import audit
+import diary
 import images
 import keywords
 import links
@@ -64,7 +65,8 @@ def make_story_post(aid, account, keyword=None):
 def make_post(aid, keyword=None):
     """Write the post and its images (nothing is uploaded). Returns the job dict saved as post.json."""
     account = config.load_account(aid)
-    if config.is_love(account.get("TOPIC")) or account.get("FORMAT", "story") == "story":
+    is_diary = diary.is_diary(account)
+    if not is_diary and (config.is_love(account.get("TOPIC")) or account.get("FORMAT") == "story"):
         return make_story_post(aid, account, keyword)
     result = writer.generate(aid, account, keyword)
     keyword, post = result["keyword"], result["post"]
@@ -72,17 +74,18 @@ def make_post(aid, keyword=None):
     out_dir.mkdir(parents=True, exist_ok=True)
     pics = images.make(post, keyword, account, out_dir, seed=f"{aid}{time.time()}")
     link_items = links.resolve(post, result.get("link_candidates") or [])
-    blocks = render.blocks(post, pics, link_items)
+    blocks = render.diary_blocks(post, pics, link_items, diary.date_line()) if is_diary else \
+        render.blocks(post, pics, link_items)
     from seo import analyze
 
     final = analyze(post, keyword, result["must"], account.get("LENGTH", config.AUTO), n_images=len(pics),
                     notes=result["notes"])
-    rows = audit.self_audit(post, keyword, final, result["notes"], links=link_items,
+    rows = audit.self_audit(post, keyword, final, result["notes"], mode="diary" if is_diary else "seo", links=link_items,
                             links_off=not links.enabled(account))
     print(audit.report(rows))
     show_plan(post, link_items, result.get("briefing"), account)
     page = render.preview(post, pics, final, keyword, result["related"]["ranked"], out_dir / "미리보기.html",
-                          audit_rows=rows, links=link_items, points=result.get("briefing"))
+                          blocks, audit_rows=rows, links=link_items, points=result.get("briefing"))
     job = {"aid": aid, "keyword": keyword, "post": post, "seo": final, "related": result["related"],
            "must": result["must"], "notes": result["notes"], "links": link_items,
            "briefing": result.get("briefing") or [],

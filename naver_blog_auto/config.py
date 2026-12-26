@@ -52,7 +52,7 @@ CHOICES = {
         "review": "리뷰형 (내 메모의 실제 경험만 사용)",
     },
     "TONE": {
-        "mom40": "40대 여성 블로거, 친근한 수다체 (기본)", AUTO: "🤖 자동", "friendly": "친근한 해요체", "expert": "전문가 느낌 합니다체", "plain": "담백한 설명체",
+        "diary": "📔 일기체 — ~했다, ~더라 (기본)", "mom40": "40대 여성 블로거, 친근한 수다체", AUTO: "🤖 자동", "friendly": "친근한 해요체", "expert": "전문가 느낌 합니다체", "plain": "담백한 설명체",
         "fun": "유쾌한 구어체",
     },
     "LENGTH": {
@@ -66,10 +66,11 @@ CHOICES = {
         AUTO: "🤖 자동 (인터넷 사진 → AI 그림 → 카드)", "stock": "인터넷 사진 (알아서 찾아옴)", "ai": "AI 그림 (Gemini)",
         "card": "디자인 카드만",
     },
-    "IMAGE_COUNT": {AUTO: "🤖 자동 (4~6장)", "4": "4장", "5": "5장", "6": "6장"},
+    "IMAGE_COUNT": {AUTO: "🤖 자동 (일기형은 소제목마다, 나머지 4~6장)", "4": "4장", "5": "5장", "6": "6장"},
     "INTERNAL_LINKS": {AUTO: "🤖 자동 (관련 글이 있으면 본문 중간·아래 2개)", "off": "넣지 않기"},
     "PUBLISH": {"publish": "바로 발행", "draft": "임시저장만 (확인 후 직접 발행)"},
-    "FORMAT": {"story": "기사형 — 짧은 줄·인용구 소제목·사진 많이 (기본)", "seo": "SEO 정보형 (예전 방식)"},
+    "FORMAT": {"diary": "📔 일기형 — 하루를 적듯 1인칭으로 (기본)",
+               "story": "기사형 — 짧은 줄·인용구 소제목·사진 많이", "seo": "SEO 정보형 (예전 방식)"},
 }
 
 COMMON_DEFAULTS = {
@@ -97,14 +98,16 @@ ACCOUNT_DEFAULTS = {
     "AUTHORITY": "",  # the writer's proof for the first sentence: "10년차 간호사", "연애 상담 500건" (optional)
     "INTERNAL_LINKS": AUTO,  # links to this blog's own related posts in the body (links.py); "off" = none
     "STYLE": "honest_review",
-    "TONE": "mom40",
+    "TONE": "diary",
     "CATEGORY": "",  # blog category to post in; empty = the AI picks the best fitting one
-    "FORMAT": "story",  # "story" = the tidy news-story layout for every category, "seo" = the older SEO layout
+    # "diary" = a first-person diary entry (diary.py), "story" = the news-story layout, "seo" = the older SEO layout
+    "FORMAT": "diary",
     "PRESET": "",  # set once a known blog's preset was applied
     "BLOG_CATEGORIES": "",  # the blog's own category names (read while publishing), separated by |
     "SAFE_MODE": "1",  # 저품질 예방: quality gate, daily cap, spacing (see main.quality_gate)
     "DAILY_MAX": "2",  # most posts a day for this account
     "V2": "",  # set once the account moved to the review style defaults
+    "V3": "1",  # accounts saved before the diary format don't have it: load_account moves them once
     "LENGTH": AUTO,
     "IMAGE_STYLE": AUTO,
     "IMAGE_SOURCE": AUTO,
@@ -157,7 +160,7 @@ STORY_TOPICS = {
 
 # known blogs: settings applied once after the Naver login finds the blog (the user can still change them)
 BLOG_PRESETS = {
-    "chedamso": {"TOPIC": "health", "CATEGORY": "나와의관계", "FORMAT": "story"},
+    "chedamso": {"TOPIC": "health", "CATEGORY": "나와의관계", "FORMAT": "diary"},
 }
 
 
@@ -245,6 +248,12 @@ def load_account(aid):
             values["STYLE"] = "honest_review"
         values["V2"] = "1"
         save_account(aid, {"TONE": values["TONE"], "STYLE": values["STYLE"], "V2": "1"})
+    if saved and not saved.get("V3"):
+        # once: every account writes diary entries now (the format and voice can be changed back in the settings)
+        values.update(FORMAT="diary", V3="1")
+        if values["TONE"] in (AUTO, "mom40"):
+            values["TONE"] = "diary"
+        save_account(aid, {"FORMAT": "diary", "TONE": values["TONE"], "V3": "1"})
     preset = BLOG_PRESETS.get(values.get("BLOG_ID", "").lower())
     if preset and values.get("PRESET") != values["BLOG_ID"].lower():
         values.update(preset, PRESET=values["BLOG_ID"].lower())

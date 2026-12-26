@@ -208,9 +208,13 @@ def _parse_json(text):
     raise ValueError("JSON을 읽을 수 없어요")
 
 
-def generate_json(prompt, system=None, temperature=0.8, retries=2):
-    """Ask for a JSON answer; broken JSON is asked again."""
-    body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}],
+def generate_json(prompt, system=None, temperature=0.8, retries=2, images=()):
+    """Ask for a JSON answer; broken JSON is asked again. images: JPEG bytes the model should look at, in order."""
+    parts = [{"text": prompt}]
+    for i, data in enumerate(images):
+        parts += [{"text": f"사진 {i}:"},
+                  {"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(data).decode("ascii")}}]
+    body = {"contents": [{"role": "user", "parts": parts}],
             "generationConfig": {"responseMimeType": "application/json", "temperature": temperature}}
     if system:
         body["systemInstruction"] = {"parts": [{"text": system}]}

@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import config
 import gemini
+from seo import clean as seo_clean
 
 SIZE = 1080
 STYLES = ("minimal", "pastel", "dark", "memo", "magazine")
@@ -265,25 +266,28 @@ def _used_file():
     return config.STATE_DIR / "used_photos.json"
 
 
-def _used():
+def _used_list():
     try:
-        return set(json.loads(_used_file().read_text(encoding="utf-8")))
+        return list(json.loads(_used_file().read_text(encoding="utf-8")))
     except (OSError, ValueError):
-        return set()
+        return []
+
+
+def _used():
+    return set(_used_list())
 
 
 def _remember(url):
-    used = _used()
-    used.add(url)
+    used = [u for u in _used_list() if u != url] + [url]
     _used_file().parent.mkdir(parents=True, exist_ok=True)
-    _used_file().write_text(json.dumps(sorted(used)[-3000:]), encoding="utf-8")
+    _used_file().write_text(json.dumps(used[-3000:]), encoding="utf-8")
 
 
 def openverse(query):
     """Photos from the web that anyone may reuse without credit (public domain / CC0), via Openverse — no key."""
     try:
         r = requests.get("https://api.openverse.org/v1/images/", timeout=20, params={
-            "q": query[:100], "license": "cc0,pdm", "page_size": 20, "size": "large", "mature": "false"},
+            "q": query[:100], "license": "cc0,pdm", "page_size": 20, "mature": "false"},
             headers={"User-Agent": "NaverBlogAuto/1.0"})
         if not r.ok:
             return []
@@ -292,45 +296,91 @@ def openverse(query):
         return []
 
 
-def stock_photo(query, dest, rnd):
-    """A photo from the web for this topic, not used in an earlier post: Pixabay/Pexels when a key is set,
-    otherwise free-to-reuse photos found on the web (no credit needed)."""
+def commons(query):
+    """Public domain / CC0 photos from Wikimedia Commons (no key, no credit needed; Korean searches work too)."""
+    try:
+        r = requests.get("https://commons.wikimedia.org/w/api.php", timeout=20, params={
+            "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6, "gsrlimit": 12,
+            "gsrsearch": f"{query[:100]} filetype:bitmap haslicense:unrestricted", "prop": "imageinfo",
+            "iiprop": "url|size|mime", "iiurlwidth": SIZE}, headers={"User-Agent": "NaverBlogAuto/1.0"})
+        if not r.ok:
+            return []
+        pages = sorted((r.json().get("query") or {}).get("pages", {}).values(), key=lambda p: p.get("index", 99))
+    except (requests.RequestException, ValueError, AttributeError):
+        return []
+    out = []
+    for page in pages:
+        info = (page.get("imageinfo") or [{}])[0]
+        if info.get("mime") == "image/jpeg" and info.get("width", 0) >= 700:
+            out.append(info.get("thumburl") or info.get("url"))
+    return [u for u in out if u]
+
+
+def stock_urls(query):
+    """Photo addresses for a search, best matches first: Pixabay/Pexels when a key is set, then free-to-reuse
+    photos from the web. One site failing never stops the others."""
     common = config.load_common()
     urls = []
-    try:
-        if common["PIXABAY_API_KEY"]:
+    if common["PIXABAY_API_KEY"]:
+        try:
             r = requests.get("https://pixabay.com/api/", timeout=20, params={
                 "key": common["PIXABAY_API_KEY"], "q": query[:100], "image_type": "photo", "per_page": 20,
                 "safesearch": "true", "orientation": "horizontal"})
             if r.ok:
                 urls += [h.get("largeImageURL") or h.get("webformatURL") for h in r.json().get("hits", [])]
-        if common["PEXELS_API_KEY"] and len(urls) < 5:
+        except (requests.RequestException, ValueError, KeyError, AttributeError):
+            pass
+    if common["PEXELS_API_KEY"] and len(urls) < 5:
+        try:
             r = requests.get("https://api.pexels.com/v1/search", timeout=20,
                              headers={"Authorization": common["PEXELS_API_KEY"]},
                              params={"query": query, "per_page": 20})
             if r.ok:
                 urls += [p["src"].get("large2x") or p["src"].get("large") for p in r.json().get("photos", [])]
-    except (requests.RequestException, ValueError, KeyError):
-        return None
-    if len(urls) < 3:
-        urls += openverse(query)
-    used = _used()
-    fresh = [u for u in urls if u and u not in used]
-    if not fresh:
-        return None
-    url = rnd.choice(fresh[:8])
+        except (requests.RequestException, ValueError, KeyError, AttributeError):
+            pass
+    for more in (openverse, commons):
+        if len(urls) < 5:
+            urls += more(query)
+    return list(dict.fromkeys(u for u in urls if u))
+
+
+def download(url, referer="", min_w=500, min_h=300):
+    """The picture at this address, or None (blocked, broken, too small)."""
     try:
-        r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0 NaverBlogAuto/1.0"})
-        r.raise_for_status()
-        img = Image.open(BytesIO(r.content)).convert("RGB")
-        if img.width < 500:
+        r = requests.get(url, timeout=25, headers=dict(BROWSER_HEADERS, **({"Referer": referer} if referer else {})))
+        if not r.ok:
             return None
-    except (requests.RequestException, OSError):
+        img = Image.open(BytesIO(r.content)).convert("RGB")
+    except (requests.RequestException, OSError, ValueError, Image.DecompressionBombError):
         return None
-    _remember(url)
+    return img if img.width >= min_w and img.height >= min_h else None
+
+
+def _queries(*texts):
+    """The searches to try for one photo: as written, then only the first two words."""
+    out = []
+    for text in texts:
+        text = re.sub(r"\s+", " ", text or "").strip()
+        if text:
+            out += [text, " ".join(text.split()[:2])]
+    return list(dict.fromkeys(out))
+
+
+def stock_photo(query, dest, rnd=None):
+    """A photo from the web for this topic, not used in an earlier post. Tries the next one when a download fails."""
     global last_stock_source
-    last_stock_source = ("Pixabay" if "pixabay" in url else "Pexels" if "pexels" in url else "Openverse")
-    return save_photo(img, dest)
+    used = _used()
+    for q in _queries(query):
+        for url in [u for u in stock_urls(q) if u not in used][:5]:
+            img = download(url)
+            if img is None:
+                continue
+            _remember(url)
+            last_stock_source = ("Pixabay" if "pixabay" in url else "Pexels" if "pexels" in url else
+                                 "Wikimedia Commons" if "wikimedia" in url else "Openverse")
+            return save_photo(img, dest)
+    return None
 
 
 last_stock_source = ""
@@ -380,10 +430,101 @@ def middle_sections(n_sections, k):
     return sorted(set(picks))
 
 
+def _thumb(path, size=384):
+    """A small JPEG of a photo, for the AI to look at."""
+    img = Image.open(path).convert("RGB")
+    img.thumbnail((size, size))
+    buf = BytesIO()
+    img.save(buf, "JPEG", quality=70)
+    return buf.getvalue()
+
+
+def choose_photos(slots, pool, keyword, kind):
+    """Which photo goes to which place. The AI looks at the photos themselves; without an answer: the photo found
+    for that place (daily topics) or the news photos in order (news topics). -> {slot number: pool number}"""
+    if not pool:
+        return {}
+    try:
+        answer = gemini.generate_json(
+            f"네이버 블로그 글('{keyword}')에 넣을 사진을 자리마다 하나씩 골라 주세요. 아래 사진들을 직접 보고 판단하세요.\n"
+            f"자리: {json.dumps([{'slot': i, '내용': s['heading'], '찾은 말': s['queries'][:2]} for i, s in enumerate(slots)], ensure_ascii=False)}\n"
+            f"사진 설명: {json.dumps([{'photo': i, '출처 글 제목': p['title']} for i, p in enumerate(pool)], ensure_ascii=False)}\n"
+            "기준: 그 자리의 내용과 실제로 관련 있는 사진. slot 0(맨 위)은 글의 주제가 가장 잘 보이는 사진. 같은 사진은 한 번만. "
+            "로고·광고·글자만 있는 이미지·흐린 사진은 피하고, 내용과 전혀 상관없는 사진뿐이면 -1.\n"
+            'JSON으로만: {"picks": [{"slot": 0, "photo": 0}]}',
+            temperature=0.2, retries=1, images=[_thumb(p["path"]) for p in pool])
+        picks = answer.get("picks", []) if isinstance(answer, dict) else answer
+        plan, seen = {}, set()
+        for x in picks:
+            i, n = int(x["slot"]), int(x["photo"])
+            if i in range(len(slots)) and i not in plan and n in range(len(pool)) and n not in seen:
+                plan[i] = n
+                seen.add(n)
+        if plan:
+            return plan
+    except (gemini.GeminiError, requests.RequestException, OSError, ValueError, KeyError, TypeError) as e:
+        print(f"   (AI가 사진을 확인하지 못해 찾은 순서대로 넣어요: {str(e)[:80]})")
+    plan, free = {}, list(range(len(pool)))
+    for i in range(len(slots)):
+        own = [n for n in free if pool[n]["slot"] == i]
+        news = [n for n in free if pool[n]["slot"] is None]
+        order = news + own if kind == "news" else own + news
+        if order:
+            plan[i] = order[0]
+            free.remove(order[0])
+    return plan
+
+
+def find_photos(slots, keyword, kind, out_dir, base):
+    """Real photos for the places of a post -> {slot number: (path, caption)}. Candidates come from the free photo
+    sites (searched per place) and the news articles about the keyword; each photo is used once, ever."""
+    pool, used, taken = [], _used(), set()
+
+    def add_news(want):
+        for item in collect_story_photos(news_photo_sources(keyword, 10), out_dir, base, want=want, keyword=keyword):
+            pool.append(dict(item, slot=None, caption=f"출처: {item['outlet']}" if item["outlet"] else ""))
+
+    def add_stock(per_slot):
+        for i, slot in enumerate(slots):
+            got = 0
+            for q in slot["queries"]:
+                for url in [u for u in stock_urls(q) if u not in used and u not in taken][:4]:
+                    if got >= per_slot:
+                        break
+                    taken.add(url)
+                    img = download(url)
+                    if img is not None:
+                        path = save_photo(img, out_dir / f"{base}_c{len(pool) + 1}.jpg")
+                        pool.append({"path": path, "url": url, "title": q, "slot": i, "caption": ""})
+                        got += 1
+                if got >= per_slot:
+                    break
+
+    if kind == "news":
+        add_news(len(slots) + 3)
+        if len(pool) < len(slots):
+            add_stock(1)
+    else:
+        add_stock(2)
+        if len({p["slot"] for p in pool}) < len(slots):
+            add_news(len(slots))
+    print(f"   찾은 사진 {len(pool)}장 (기사 {sum(1 for p in pool if p['slot'] is None)}장, "
+          f"무료 사진 {sum(1 for p in pool if p['slot'] is not None)}장)")
+    plan = choose_photos(slots, pool, keyword, kind)
+    out = {}
+    for i, n in plan.items():
+        out[i] = (pool[n]["path"], pool[n]["caption"])
+        _remember(pool[n]["url"])
+    for n, p in enumerate(pool):
+        if n not in plan.values():
+            p["path"].unlink(missing_ok=True)
+    return out
+
+
 def make(post, keyword, account, out_dir, seed=""):
     """Images for a post -> [{"path", "caption", "place"}]. A real photo about the post at the very top, photos in
-    the middle sections, the summary card, and a real photo at the very end. place: "top", ("section", i),
-    "summary", "end"."""
+    the sections (every one of them in a diary), the summary card, and a real photo at the very end. place: "top",
+    ("section", i), "summary", "end"."""
     rnd = random.Random(f"{keyword}|{seed}")
     style = account.get("IMAGE_STYLE", config.AUTO)
     if style not in STYLES:
@@ -391,61 +532,57 @@ def make(post, keyword, account, out_dir, seed=""):
     source = account.get("IMAGE_SOURCE", config.AUTO)
     count = account.get("IMAGE_COUNT", config.AUTO)
     sections = post.get("sections", [])
-    n_images = int(count) if count in ("4", "5", "6") else max(4, min(6, len(sections) + 1))
+    if count in ("4", "5", "6"):
+        n_images = int(count)
+    elif post.get("mode") == "diary":
+        n_images = max(4, min(9, len(sections) + 3))
+    else:
+        n_images = max(4, min(6, len(sections) + 1))
     photos = post.get("photos") or {}
-    fallback_query = next((s.get("image", {}).get("query_en") for s in sections if s.get("image", {}).get("query_en")),
-                          "")
+    first = next((s["image"]["query_en"] for s in sections if (s.get("image") or {}).get("query_en")), "")
     base = slug(keyword)
-    out = []
     hue = rnd.random()
     print(f"🖼 이미지 {n_images}장 만드는 중 (맨 위·중간·맨 끝 관련 사진)")
+    middle = middle_sections(len(sections), n_images - 3)
+    slots = [{"heading": post["title"], "queries": _queries(photos.get("top") or first, keyword)}]
+    for number, i in enumerate(middle):
+        image = sections[i].get("image") or {}
+        slots.append({"heading": seo_clean(sections[i]["heading"]), "queries": _queries(
+            (photos.get("middle") if number == 0 else "") or image.get("query_en"), image.get("query_ko"))})
+    slots.append({"heading": "글을 마무리하는 사진", "queries": _queries(photos.get("end") or photos.get("top") or first)})
+    found = find_photos(slots, keyword, post.get("photo_kind", "daily"), out_dir, base) \
+        if source in (config.AUTO, "stock") else {}
 
-    def dest():
-        return out_dir / f"{base}_{len(out) + 1}"
-
-    news_pool = None
-
-    def real_photo(query, heading):
-        """(path, caption): a free photo, else a photo from a news article about the keyword, else an AI drawing."""
-        nonlocal news_pool
-        made = None
-        if query and source in (config.AUTO, "stock"):
-            made = stock_photo(query, dest().with_suffix(".jpg"), rnd)
-            if not made and len(query.split()) > 2:
-                made = stock_photo(" ".join(query.split()[:2]), dest().with_suffix(".jpg"), rnd)
-        if made:
-            return made, ""
-        if source in (config.AUTO, "stock"):
-            if news_pool is None:
-                print("   무료 사진이 부족해서 네이버 뉴스 기사 사진을 찾아요")
-                news_pool = collect_story_photos(news_photo_sources(keyword, 8), out_dir, base, want=6)
-            if news_pool:
-                item = news_pool.pop(0)
-                return item["path"], f"출처: {item['outlet']}"
+    def photo(i):
+        """(path, caption) for a place: the photo found for it, else an AI drawing."""
+        if i in found:
+            return found[i]
         if source in (config.AUTO, "ai"):
-            made = ai_image(query, heading, style, dest().with_suffix(".jpg"))
-        return made, ""
+            return ai_image((slots[i]["queries"] or [""])[0], slots[i]["heading"], style,
+                            out_dir / f"{base}_ai{i}.jpg"), ""
+        return None, ""
 
-    top, top_caption = real_photo(photos.get("top") or fallback_query, post["title"])
+    out = []
+    top, caption = photo(0)
     if not top:  # no photo found: the designed title card
-        top = title_card(post.get("thumbnail_title") or post["title"], keyword, style, rnd,
-                         dest().with_suffix(".png"), account.get("NICKNAME", ""), hue)
-    out.append({"path": top, "caption": top_caption, "place": "top"})
-    for number, i in enumerate(middle_sections(len(sections), n_images - 3), 1):
+        top = title_card(post.get("thumbnail_title") or post["title"], keyword, style, rnd, out_dir / f"{base}_title.png",
+                         account.get("NICKNAME", ""), hue)
+    out.append({"path": top, "caption": caption, "place": "top"})
+    for number, i in enumerate(middle, 1):
         sec = sections[i]
-        image = sec.get("image", {})
-        query = (photos.get("middle") if number == 1 else "") or image.get("query_en")
-        made, news_caption = real_photo(query, sec["heading"])
+        image = sec.get("image") or {}
+        made, news_caption = photo(number)
         if not made:
             points = image.get("points") or [re.sub(r"\*\*", "", p)[:60] for p in sec.get("paragraphs", [])[:2]]
-            made = section_card(number, sec["heading"], points, style, rnd, dest().with_suffix(".png"), hue)
+            made = section_card(number, sec["heading"], points, style, rnd, out_dir / f"{base}_s{number}.png", hue)
+        # the AI's caption was written before the photo was chosen: next to a news photo only its source is right
         out.append({"path": made, "caption": news_caption or image.get("caption", ""), "place": ("section", i)})
     summary = post.get("summary") or [s["heading"] for s in sections[:4]]
-    out.append({"path": summary_card(summary, keyword, style, rnd, dest().with_suffix(".png"), hue), "caption": "",
+    out.append({"path": summary_card(summary, keyword, style, rnd, out_dir / f"{base}_summary.png", hue), "caption": "",
                 "place": "summary"})
-    end, end_caption = real_photo(photos.get("end") or photos.get("top") or fallback_query, post["title"])
+    end, caption = photo(len(slots) - 1)
     if end:
-        out.append({"path": end, "caption": end_caption, "place": "end"})
+        out.append({"path": end, "caption": caption, "place": "end"})
     print(f"   사진 {sum(1 for o in out if str(o['path']).endswith('.jpg'))}장 + 카드 "
           f"{sum(1 for o in out if str(o['path']).endswith('.png'))}장")
     return out
@@ -454,7 +591,7 @@ def make(post, keyword, account, out_dir, seed=""):
 # ---------------------------------------------------------------- story mode (연애 categories)
 BROWSER_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                                  "Chrome/131.0.0.0 Safari/537.36", "Accept-Language": "ko-KR,ko;q=0.9"}
-SKIP_IMG = re.compile(r"logo|icon|banner|btn|button|sprite|blank|profile|reporter|ad[_/-]|\.gif|\.svg", re.I)
+SKIP_IMG = re.compile(r"logo|icon|banner|btn|button|sprite|blank|profile|reporter|(?<![a-z])ads?[_/.-]|\.gif|\.svg", re.I)
 STORY_MAX = 10
 
 
@@ -488,9 +625,16 @@ def article_images(url, limit=4):
     title = _meta(page, "og:title", "twitter:title")
     outlet = _meta(page, "og:article:author", "twitter:creator", "og:site_name", "article:publisher")
     found = [x for x in (_meta(page, "og:image", "twitter:image"),) if x]
-    for src in re.findall(r'<img[^>]+(?:data-src|src)\s*=\s*["\']([^"\']+?\.(?:jpe?g|png|webp)[^"\']*)', page, re.I):
-        if not SKIP_IMG.search(src):
-            found.append(urljoin(final, unescape(src)))
+    for tag in re.findall(r"<img\b[^>]*>", page, re.I):
+        # lazy-loading pages keep the real photo in data-src / data-original and a blank picture in src
+        for value in re.findall(r'\b(?:data-src|data-original|data-lazy-src|src)\s*=\s*["\']([^"\']+)', tag, re.I):
+            src = unescape(value.strip())
+            if src.startswith("data:") or SKIP_IMG.search(src):
+                continue
+            # Daum and Naver photo servers have no file ending in the address
+            if re.search(r"\.(?:jpe?g|png|webp)|daumcdn\.net|pstatic\.net", src, re.I):
+                found.append(urljoin(final, src))
+                break
     found = [("https:" + u if u.startswith("//") else u) for u in found]
     return final, title, outlet, list(dict.fromkeys(found))[:limit]
 
@@ -502,12 +646,13 @@ def _ahash(img):
     return "".join("1" if p > avg else "0" for p in pixels)
 
 
-def collect_story_photos(sources, dest_dir, base, want=12):
-    """Download the photos of the researched articles (deduplicated, big enough).
-    -> [{"path", "outlet", "title"}]"""
+def collect_story_photos(sources, dest_dir, base, want=12, keyword=""):
+    """Download the photos of the researched articles (deduplicated, big enough, not in an earlier post).
+    keyword: skip articles whose title isn't about it. -> [{"path", "url", "outlet", "title"}]"""
+    import keywords
     import story
 
-    out, hashes, tried, failed = [], set(), 0, 0
+    out, hashes, tried, failed, used, off_topic = [], set(), 0, 0, _used(), 0
     for source in sources:
         if len(out) >= want:
             break
@@ -516,25 +661,27 @@ def collect_story_photos(sources, dest_dir, base, want=12):
         if not urls:
             failed += 1
             continue
+        if keyword and title and not keywords.about(title, keyword):
+            off_topic += 1
+            continue
         name = outlet_name if outlet_name and not outlet_name.startswith("@") else ""
         name = name or story.outlet(final if "grounding-api" not in final else source.get("title", ""))
         for url in urls[:3]:
-            try:
-                r = requests.get(url, timeout=20, headers=dict(BROWSER_HEADERS, Referer=final))
-                img = Image.open(BytesIO(r.content)).convert("RGB")
-            except (requests.RequestException, OSError):
+            if url in used:
                 continue
-            if img.width < 500 or img.height < 300:
+            img = download(url, referer=final)
+            if img is None:
                 continue
             h = _ahash(img)
             if h in hashes:
                 continue
             hashes.add(h)
             path = save_photo(img, dest_dir / f"{base}_src{len(out) + 1}.jpg")
-            out.append({"path": path, "outlet": name, "title": title or source.get("title", "")})
+            out.append({"path": path, "url": url, "outlet": name, "title": title or source.get("title", "")})
             if len(out) >= want:
                 break
-    print(f"   기사 {tried}개 확인 → 사진 {len(out)}장" + (f" (사진 없는 기사 {failed}개)" if failed else ""))
+    print(f"   기사 {tried}개 확인 → 사진 {len(out)}장" + (f" (사진 없는 기사 {failed}개)" if failed else "")
+          + (f" (주제와 다른 기사 {off_topic}개 제외)" if off_topic else ""))
     if not out:
         print("   ⚠ 기사 사진을 받지 못했어요. 인터넷 연결이나 기사 사이트 차단을 확인해 주세요.")
     return out
@@ -622,6 +769,7 @@ def make_story(post, keyword, account, out_dir, sources, seed=""):
         picked = plan["opening"] if where == "opening" else None
         if picked:
             idx, who = picked
+            _remember(photos[idx]["url"])
             out.append({"path": photos[idx]["path"], "caption": caption(who, photos[idx]["outlet"]), "place": place})
             return
         made = stock_photo(query or keyword, out_dir / f"{base}_{len(out) + 1}.jpg", rnd) if query else None
@@ -636,6 +784,7 @@ def make_story(post, keyword, account, out_dir, sources, seed=""):
             place = ("section", i) if k == 0 else ("section_mid", i)
             if k < len(picks):
                 idx, who = picks[k]
+                _remember(photos[idx]["url"])
                 out.append({"path": photos[idx]["path"], "caption": caption(who, photos[idx]["outlet"]),
                             "place": place})
             elif img.get("query"):

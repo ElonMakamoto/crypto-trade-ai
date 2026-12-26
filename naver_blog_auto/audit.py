@@ -237,8 +237,13 @@ def checks(post, keyword, notes=None):
         "첫 1~2문장에 인사·날씨·잡담 없이 작성자 실적이나 이 글의 핵심 이득을 바로 쓰세요.")
     heads = [s.get("heading", "") for s in post.get("sections", [])]
     styled = sum(1 for h in heads if headline_style(h))
-    add(heads and styled * 2 >= len(heads), 0, "소제목: 질문형·핵심 요약형", f"{styled}/{len(heads)}개",
-        "소제목을 질문형('~는 얼마일까?')이나 핵심 요약형('~는 3가지가 핵심')으로 바꾸고, 첫 문단은 결론부터 쓰세요.")
+    if post.get("mode") == "diary":
+        import diary
+
+        out += diary.checks(post)  # a diary has scenes as subtitles, not questions
+    else:
+        add(heads and styled * 2 >= len(heads), 0, "소제목: 질문형·핵심 요약형", f"{styled}/{len(heads)}개",
+            "소제목을 질문형('~는 얼마일까?')이나 핵심 요약형('~는 3가지가 핵심')으로 바꾸고, 첫 문단은 결론부터 쓰세요.")
     summary = [seo.clean(x) for x in post.get("summary") or [] if seo.clean(x)]
     add(1 <= len(summary) <= 3 and all(len(x) <= 80 for x in summary), 0, "핵심 3줄 요약 (글 끝)", f"{len(summary)}줄",
         "summary에 본문 핵심을 3줄 이내로 요약하세요 (한 줄 40자 안팎, 조사 메모의 사실만).")
@@ -290,8 +295,14 @@ def self_audit(post, keyword, result, notes=None, mode="seo", links=None, links_
     heads = [s.get("heading", "") for s in post.get("sections", [])]
     styled = sum(1 for h in heads if headline_style(h))
     summary = [x for x in post.get("summary") or [] if x]
-    row(heads and styled * 2 >= len(heads) and 1 <= len(summary) <= 3, "AI 브리핑 인용형 (질문·요약형 소제목 + 3줄 요약)",
-        f"소제목 {styled}/{len(heads)}개 · 요약 {len(summary)}줄")
+    if mode == "diary":
+        import diary
+
+        bad = [c["name"] for c in diary.checks(post) if not c["ok"]]
+        row(not bad and 1 <= len(summary) <= 3, "일기체 (1인칭·지어낸 경험 없음 + 3줄 메모)", " / ".join(bad) or "좋아요")
+    else:
+        row(heads and styled * 2 >= len(heads) and 1 <= len(summary) <= 3,
+            "AI 브리핑 인용형 (질문·요약형 소제목 + 3줄 요약)", f"소제목 {styled}/{len(heads)}개 · 요약 {len(summary)}줄")
     if links_off:
         row(True, "내부 링크 (내 블로그 관련 글)", "꺼 둠 (⚙ 글 설정 → 내 글 링크)")
     elif links:

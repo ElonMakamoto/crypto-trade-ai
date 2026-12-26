@@ -74,6 +74,15 @@ def count(text, phrase):
     return keywords.squash(text).count(phrase) if phrase else 0
 
 
+def covers(text, phrase):
+    """Is a related search in the text: as typed, or all of its words in one paragraph ("조건을 보고 신청")."""
+    if count(text, phrase):
+        return True
+    words = [w for w in (phrase or "").split() if w]
+    return len(words) >= 2 and any(all(keywords.squash(w) in keywords.squash(line) for w in words)
+                                   for line in text.split("\n"))
+
+
 def chars(text, spaces=False):
     return len(text) if spaces else len(re.sub(r"\s", "", text))
 
@@ -95,7 +104,7 @@ def analyze(post, keyword, must=(), length="auto", n_images=None, notes=None):
     lo, hi = keyword_range(n_chars)
     min_chars = MIN_CHARS.get(length, MIN_CHARS["auto"])
     title_pos = keywords.squash(title).find(keywords.squash(keyword))
-    missing = [m for m in must if count(title + "\n" + body, m) == 0]
+    missing = [m for m in must if not covers(title + "\n" + body, m)]
     covered = 1 - len(missing) / len(must) if must else 1.0
     heads_with_kw = sum(1 for h in heads if count(h, keyword) or any(count(h, m) for m in must))
     banned = sorted({m.group(0) for r in BANNED_RE for m in r.finditer(title + "\n" + body)})
@@ -128,7 +137,7 @@ def analyze(post, keyword, must=(), length="auto", n_images=None, notes=None):
           "소제목을 4~6개로 하고, 그 중 2개 이상에 메인 키워드나 연관검색어를 넣으세요.")
     check(covered >= 0.8, 15, "연관검색어 포함 (80% 이상)",
           f"{len(must) - len(missing)}/{len(must)}" + (f" — 빠짐: {', '.join(missing)}" if missing else ""),
-          f"다음 연관검색어를 원래 형태 그대로 본문이나 소제목에 넣으세요: {', '.join(missing)}")
+          f"다음 연관검색어를 본문이나 소제목에 자연스럽게 넣으세요: {', '.join(missing)}")
     check(not banned, 5, "금지 표현 없음", ", ".join(banned) or "없음",
           f"다음 표현을 지우고 구체적인 문장으로 바꾸세요: {', '.join(banned)}")
     check(len(long_paras) <= 1 and repeated == 0, 5, "짧은 문단·반복 문장 없음",
@@ -140,7 +149,8 @@ def analyze(post, keyword, must=(), length="auto", n_images=None, notes=None):
 
     checks += audit.checks(post, keyword, notes)
     if n_images is not None:
-        checks.append({"ok": 4 <= n_images <= 6, "weight": 0, "name": "이미지 4~6장", "detail": f"{n_images}장",
+        most = 9 if post.get("mode") == "diary" else 6
+        checks.append({"ok": 4 <= n_images <= most, "weight": 0, "name": f"이미지 4~{most}장", "detail": f"{n_images}장",
                        "fix": ""})
 
     total = sum(c["weight"] for c in checks)
