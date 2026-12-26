@@ -37,16 +37,16 @@ def caption_html(text):
     return f'<p style="text-align:center;"><span style="color:#888888;font-size:13px;">▲ {inline(text)}</span></p>'
 
 
-def quick_html(text):
-    return (f'<p style="{CENTER}"><span style="{BODY_STYLE}"><b>📌 한줄 요약</b></span></p>'
+def quick_html(text, title="📌 한줄 요약"):
+    return (f'<p style="{CENTER}"><span style="{BODY_STYLE}"><b>{title}</b></span></p>'
             f'<p style="{CENTER}"><span style="{BODY_STYLE}">{inline(text)}</span></p>')
 
 
 SUMMARY_TITLE = "📝 핵심 3줄 요약"
 
 
-def summary_html(lines):
-    return (f'<p style="{CENTER}"><span style="{BODY_STYLE}"><b>{SUMMARY_TITLE}</b></span></p>' +
+def summary_html(lines, title=SUMMARY_TITLE):
+    return (f'<p style="{CENTER}"><span style="{BODY_STYLE}"><b>{title}</b></span></p>' +
             "".join(f'<p style="{CENTER}"><span style="{BODY_STYLE}">✔ {inline(x)}</span></p>' for x in lines))
 
 
@@ -237,6 +237,77 @@ def story_blocks(post, images, related_post=None, outlets=(), love=True, links=(
               "무단 전재, 재배포 및 AI학습 이용 금지"]
     b.text("".join(f'<p style="{CENTER}"><span style="{FOOTER_STYLE}">{html.escape(x)}</span></p>' for x in footer),
            "\n".join(footer))
+    return b.blocks
+
+
+# ---------------------------------------------------------------- diary mode (일기형)
+DIARY_QUICK, DIARY_SUMMARY = "📌 오늘의 한 줄", "📝 오늘의 3줄 메모"
+
+
+def diary_lines(paragraph):
+    """A diary paragraph -> one sentence per line (easy to read on a phone)."""
+    import audit
+
+    text = " ".join(paragraph.split())
+    # keep **bold** marks whole: a sentence that ends inside one stays with the next
+    out, held = [], ""
+    for m in audit.SENTENCE_RE.finditer(text):
+        held = (held + " " + m.group(0).strip()).strip()
+        if held.count("**") % 2 == 0:
+            out.append(held)
+            held = ""
+    return [x for x in out + [held] if x]
+
+
+def diary_blocks(post, images, links=(), date=""):
+    """A diary page: photo, the date, the opening, the line of the day, 4-6 scenes with a quotation subtitle and a
+    photo each, links to this blog's related posts (middle and last scene), the 3-line memo, the closing words."""
+    by_place = {}
+    for item in images:
+        place = item["place"]
+        by_place[tuple(place) if isinstance(place, list) else place] = item
+    b = Builder()
+
+    def image(item):
+        b.blocks.append({"type": "image", "path": str(item["path"]), "caption": item.get("caption", "")})
+        if item.get("caption"):
+            caption = seo.clean(item["caption"])
+            b.text(story_caption_html(caption), caption)
+        b.text(GAP, "")
+
+    def paragraphs(items):
+        for p in items:
+            lines = diary_lines(p)
+            b.text("".join(para_html(x) for x in lines) + GAP, "\n".join(seo.clean(x) for x in lines) + "\n")
+
+    if "top" in by_place:
+        image(by_place["top"])
+    if date:
+        b.text(para_html(f"**{date}**") + GAP, date + "\n")
+    paragraphs(post.get("intro", []))
+    if post.get("quick_take"):
+        b.text(quick_html(post["quick_take"], DIARY_QUICK) + GAP,
+               DIARY_QUICK + "\n" + seo.clean(post["quick_take"]) + "\n")
+    spots = link_spots(len(post.get("sections", [])), links)
+    for i, sec in enumerate(post.get("sections", [])):
+        b.text(GAP, "")
+        b.blocks.append({"type": "quote", "text": seo.clean(sec["heading"])})
+        b.text(GAP + GAP, "\n")
+        if ("section", i) in by_place:
+            image(by_place[("section", i)])
+        paragraphs(sec.get("paragraphs", []))
+        b.bullets(sec.get("bullets", []), "✔")
+        for item in spots.get(i, []):
+            b.link(item)
+    if "summary" in by_place:
+        b.text(GAP, "")
+        image(by_place["summary"])
+    if post.get("summary"):
+        b.text(summary_html(post["summary"], DIARY_SUMMARY) + GAP,
+               DIARY_SUMMARY + "\n" + "\n".join("✔ " + seo.clean(x) for x in post["summary"]) + "\n")
+    paragraphs(post.get("outro", []))
+    if "end" in by_place:
+        image(by_place["end"])
     return b.blocks
 
 

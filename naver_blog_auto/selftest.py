@@ -223,6 +223,166 @@ def twenty27_test(tmp):
     return "2027 rules ok (briefing items, internal links, 3 titles, no greeting, 3-line summary, share line)"
 
 
+DIARY_RAW = {
+    "title": "겨울 딸기 고르는 법, 장 보기 전에 찾아본 오늘의 기록", "photo_kind": "daily",
+    "title_candidates": [{"type": "홈판형", "title": "겨울 딸기 고르는 법, 오늘 알게 된 4가지 기록"},
+                         {"type": "정보형", "title": "겨울 딸기 고르는 법 찾아본 날의 일기"},
+                         {"type": "후킹형", "title": "겨울 딸기 고르는 법, 나는 여태 반대로 알았다"}],
+    "intro": ["겨울 딸기 고르는 법이 문득 궁금했다. 꼭지까지 붉은 게 **잘 익은 딸기**라고 한다.", "나는 여태 크기만 봤다."],
+    "quick_take": "꼭지 쪽까지 붉고 씨가 도드라진 딸기가 잘 익은 것이라고 한다. 물에 오래 담그지 않는 게 좋다더라.",
+    "sections": [{"heading": f"딸기 장면 {i}", "paragraphs": ["오늘 읽은 글에서 알게 됐다. 생각보다 간단했다.", "나도 다음엔 그렇게 해야지 싶었다."],
+                  "bullets": ["꼭지 확인"] if i == 1 else [],
+                  "image": {"query_en": "fresh strawberries bowl", "query_ko": "딸기", "points": ["꼭지 확인"], "caption": "딸기"}}
+                 for i in range(1, 5)],
+    "summary": ["꼭지까지 붉은 것", "씨가 도드라진 것", "씻기 전에 꼭지 떼지 않기"],
+    "outro": ["내일 장 보러 가면 꼭지부터 봐야겠다. 다들 어떻게 고르는지 궁금하다."],
+    "tags": ["딸기", "겨울딸기", "딸기보관", "제철과일", "장보기"], "photos": {"top": "strawberries", "end": "strawberry"},
+    "share_line": "겨울 딸기, 꼭지부터 보면 된대요",
+}
+
+
+def _jpeg(seed):
+    from io import BytesIO
+    from PIL import Image
+
+    rnd = random.Random(seed)
+    img = Image.new("RGB", (8, 8))
+    img.putdata([(rnd.randrange(256),) * 3 for _ in range(64)])
+    buf = BytesIO()
+    img.resize((900, 600)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def diary_test(tmp, browser):
+    """The diary format from settings to editor: moved accounts, voice checks, photos (download retries, the AI's
+    choice, no photo twice), related searches, layout."""
+    import json
+
+    import audit
+    import config
+    import diary
+    import gemini
+    import images
+    import keywords
+    import naver
+    import render
+    import seo
+    import writer
+
+    # old accounts move to the diary once; a later choice stays
+    saved = config.SETTINGS_FILE
+    config.SETTINGS_FILE = tmp / "settings.json"
+    try:
+        config.SETTINGS_FILE.write_text(json.dumps({"accounts": {"a": {"FORMAT": "story", "TONE": "mom40", "V2": "1"}}}))
+        moved = config.load_account("a")
+        assert moved["FORMAT"] == "diary" and moved["TONE"] == "diary", moved
+        config.save_account("a", {"FORMAT": "story"})
+        assert config.load_account("a")["FORMAT"] == "story"
+        config.save_account("b", dict(config.ACCOUNT_DEFAULTS, FORMAT="seo"))
+        assert config.load_account("b")["FORMAT"] == "seo"
+    finally:
+        config.SETTINGS_FILE = saved
+
+    account = dict(config.ACCOUNT_DEFAULTS)
+    assert writer.system_prompt(account).rstrip().endswith(diary.rules().rstrip()) and "일기" in diary.rules()
+    assert "일기" not in writer.system_prompt()[:200]
+    post = writer._diary_marks(writer._normalize(DIARY_RAW, "겨울 딸기 고르는 법"), account)
+    assert post["mode"] == "diary" and post["title"] == DIARY_RAW["title"], post["title"]
+    assert all(c["ok"] for c in diary.checks(post)), diary.checks(post)
+    fake = dict(post, intro=["남편이 사 왔다. 내가 직접 먹어 봤는데 맛있었다. 여러분께 알려 드릴게요."])
+    bad = {c["name"][:6] for c in diary.checks(fake) if not c["ok"]}
+    assert len(bad) == 2, bad
+    assert next(c for c in diary.checks(dict(fake, has_memo=True)) if "지어낸" in c["name"])["ok"]
+    assert not any("질문형" in c["name"] for c in audit.checks(post, "겨울 딸기 고르는 법"))
+
+    # related searches
+    page = '<a href="?where=nexearch&amp;query=%EB%94%B8%EA%B8%B0+%EB%B3%B4%EA%B4%80%EB%B2%95&amp;sm=x">x</a>' \
+           '<a href="?query=%EB%82%A0%EC%94%A8">x</a>'
+    assert keywords.parse_search_links(page, "딸기") == ["딸기 보관법"]
+    assert keywords.best("딸기 보관법", ["딸기 보관법 냉장", "냉장 딸기 보관법", "오늘 날씨", "딸기 세척"]) == \
+        ["딸기 보관법 냉장", "딸기 세척"]
+    assert seo.covers("딸기를 냉장고에 넣고 보관법을 봤다", "딸기 보관법") and not seo.covers("보관법\n딸기", "딸기 보관법")
+
+    # article photos: "upload/" is not an ad; lazy photos; Daum addresses without a file ending
+    html_page = ('<meta property="og:title" content="겨울 딸기 고르는 법"><img src="/blank.gif" data-src="https://i.kr/upload/1.jpg">'
+                 '<img src="https://i.kr/ad/2.jpg"><img src="https://img1.daumcdn.net/thumb/R658/?fname=x">')
+
+    class Answer:
+        def __init__(self, ok=True, text="", content=b"", data=None, url=""):
+            self.ok, self.text, self.content, self._data, self.url = ok, text, content, data, url
+
+        def json(self):
+            return self._data
+
+    calls = []
+
+    def fake_get(url, **k):
+        calls.append(url)
+        if "openverse" in url:
+            q = k["params"]["q"].replace(" ", "-")
+            return Answer(data={"results": [{"url": f"https://p.x/{q}-{i}.jpg", "width": 900} for i in range(9)]})
+        if "wikimedia" in url:
+            return Answer(data={})
+        if url.endswith("-0.jpg"):
+            return Answer(ok=False)  # the best match can't be downloaded: the next one is taken
+        if url.startswith("https://news"):
+            return Answer(text=html_page, url=url)
+        return Answer(content=_jpeg(url))
+
+    saved = images.requests.get, gemini.generate_json, images._used_file, images.news_photo_sources
+    images.requests.get = fake_get
+    images._used_file = lambda: tmp / "used.json"
+    images.news_photo_sources = lambda q, n=10: [{"title": "", "uri": "https://news/1"}]
+    seen = {}
+
+    def choose(prompt, images=(), **k):
+        seen["n"] = len(images)
+        return {"picks": [{"slot": i, "photo": i * 2} for i in range(6)]}
+
+    try:
+        assert images.article_images("https://news/1")[3] == ["https://i.kr/upload/1.jpg",
+                                                              "https://img1.daumcdn.net/thumb/R658/?fname=x"]
+        gemini.generate_json = choose
+        pics = images.make(post, "겨울 딸기 고르는 법", account, tmp, seed="d1")
+        assert seen["n"] >= 6 and [p["place"] for p in pics] == ["top"] + [("section", i) for i in range(4)] + \
+            ["summary", "end"], pics
+        assert all(Path(p["path"]).exists() for p in pics) and sum(str(p["path"]).endswith(".jpg") for p in pics) == 6
+        first = set(json.loads((tmp / "used.json").read_text()))
+        assert len(first) == 6
+
+        def busy(*a, **k):
+            raise gemini.GeminiError("한도")
+
+        gemini.generate_json = busy  # no AI answer: photos still go in, and none of them twice
+        (tmp / "second").mkdir()
+        again = images.make(dict(post, photo_kind="news"), "겨울 딸기 고르는 법", account, tmp / "second", seed="d2")
+        assert sum(str(p["path"]).endswith(".jpg") for p in again) == 6, again
+        assert "출처" in again[0]["caption"], again[0]
+        assert len(json.loads((tmp / "used.json").read_text())) == 12
+    finally:
+        images.requests.get, gemini.generate_json, images._used_file, images.news_photo_sources = saved
+
+    blocks = render.diary_blocks(post, pics, STORY_LINKS, "📔 2026년 12월 26일 토요일")
+    text = "\n".join(b.get("text", "") for b in blocks)
+    assert blocks[0]["type"] == "image" and text.index("12월 26일") < text.index("문득 궁금했다") < \
+        text.index("오늘의 한 줄") < text.index("오늘의 3줄 메모") < text.index("내일 장 보러"), text
+    assert [b["type"] for b in blocks].count("quote") == 4 and [b["type"] for b in blocks].count("link") == 2
+    assert render.diary_lines("그는 **좋다. 정말** 말했다. 끝.") == ["그는 **좋다. 정말** 말했다.", "끝."]
+    result = seo.analyze(post, "겨울 딸기 고르는 법", [], "short", len(pics))
+    render.preview(post, pics, result, "겨울 딸기 고르는 법", [], tmp / "diary.html", blocks,
+                   audit.self_audit(post, "겨울 딸기 고르는 법", result, mode="diary"))
+    if browser:
+        with naver.Session("selftest", headless=True) as s:
+            s.page.goto((config.BASE_DIR / "tests" / "mock_editor.html").resolve().as_uri())
+            editor = naver.Editor(s.page)
+            editor.wait_ready(timeout=20)
+            _, n = naver.fill(editor, post["title"], blocks)
+            body = s.page.inner_text(".se-content")
+        assert n == 7 and body.index("12월 26일") < body.index("딸기 장면 1") < body.index("딸기 장면 4") < \
+            body.index("오늘의 3줄 메모") < body.index("내일 장 보러"), (n, body)
+    return "diary ok (accounts moved, voice checks, 6 photos + memo card, retries, no photo twice)"
+
+
 def image_fallback_test(tmp):
     """Photos still go up when the photo button and file input don't work (paste, then drop)."""
     import config
@@ -362,6 +522,7 @@ def run(report=None, browser=True):
         rows = audit.self_audit(dict(quick, link_topics=["청년도약계좌 금리"]), "청년도약계좌 조건", {"score": 90}, links=[])
         assert "[내부링크 삽입 위치: 추천 주제] 청년도약계좌 금리" in rows[-2][2], rows[-2]
         lines.append(twenty27_test(tmp))
+        lines.append(diary_test(tmp, browser))
         # 조회수 진단: visitor counter parsing, run log, and advisory audit checks never lower the score
         import diagnose
         import keywords as kw_mod

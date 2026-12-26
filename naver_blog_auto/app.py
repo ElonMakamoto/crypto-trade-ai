@@ -505,7 +505,7 @@ class AccountPanel:
         self.kw_text.pack(fill="x", pady=(2, 4))
         ttk.Checkbutton(tab, text="키워드가 없으면 AI가 알아서 고르기 (네이버·구글 자동완성의 실제 검색어 중 롱테일)",
                         variable=self.auto_kw).pack(anchor="w")
-        ttk.Label(tab, text="내 메모 — 실제 경험·가게 정보·내가 아는 사실 (AI는 경험담을 이 메모에서만 씁니다)").pack(
+        ttk.Label(tab, text="내 메모 — 오늘 있었던 일·실제 경험을 적으면 일기에 들어가요 (경험담은 이 메모에서만 씁니다. 비우면 찾아보고 느낀 일기로)").pack(
             anchor="w", pady=(8, 0))
         self.memo_text = tk.Text(tab, height=4, wrap="word", font=(theme.font_family(), 10))
         self.memo_text.insert("1.0", values["MEMO"])
@@ -521,7 +521,7 @@ class AccountPanel:
         for kind in ("TOPIC", "LENGTH", "IMAGE_STYLE", "IMAGE_SOURCE", "IMAGE_COUNT", "INTERNAL_LINKS"):
             self.vars[kind].set(config.AUTO)
         self.vars["STYLE"].set("honest_review")
-        self.vars["TONE"].set("mom40")
+        self.vars["TONE"].set("diary" if self.vars["FORMAT"].get() == "diary" else "mom40")
         self.auto_kw.set(True)
         self.save()
 

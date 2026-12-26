@@ -10,6 +10,7 @@ import re
 import audit
 import briefing
 import config
+import diary
 import gemini
 import keywords
 import links
@@ -20,7 +21,10 @@ GOOD_SCORE = 85
 COPY_LIMIT = 0.30  # similarity to an earlier post above this = rewrite
 
 
-def system_prompt():
+def system_prompt(account=None):
+    if account and diary.is_diary(account):
+        # the diary rules come last: they win over the editor and 2027 rules where those ask for an article
+        return "\n\n".join((audit.with_rules(""), diary.rules()))
     custom = config.DATA_DIR / "skill.md"
     path = custom if custom.exists() else config.SKILL_FILE
     try:
@@ -103,12 +107,20 @@ def auto_keyword(aid, account):
     good = [h["keyword"] for h in history if h.get("blog_rank") and 0 < h["blog_rank"] <= 10][-10:]
     weak = [h["keyword"] for h in history if h.get("blog_rank") == 0][-10:]
     trend = keywords.trending()[:25]
-    headlines = keywords.top_news(20) if hot_only else [h["title"] for h in keywords.news(topic, 15, days=3)]
+    if hot_only:
+        headlines = keywords.top_news(20)
+    else:
+        import story
+
+        # one news search per seed word of the category ("재테크", "금리" ...): the whole label finds nothing
+        found = [h["title"] for seed in story.topic_info(aid, account)["seeds"][:5]
+                 for h in keywords.news(seed, 6, days=3)]
+        headlines = list(dict.fromkeys(found))[:25]
     print(f"🔥 지금 뜨는 것: 인기 검색어 {len(trend)}개, 최근 뉴스 {len(headlines)}개")
     seeds = gemini.generate_json(
         f"네이버 블로그 주제: {topic}\n"
         f"오늘 한국 인기 급상승 검색어: {', '.join(trend) or '알 수 없음'}\n"
-        f"최근 3일 뉴스 제목:\n" + "\n".join(f"- {h}" for h in headlines[:20]) + "\n"
+        f"최근 3일 뉴스 제목:\n" + "\n".join(f"- {h}" for h in headlines[:25]) + "\n"
         f"이미 쓴 키워드(다시 쓰지 않음): {', '.join(h['keyword'] for h in history[-40:]) or '없음'}\n"
         f"검색 상위에 오른 키워드(이런 방향을 더): {', '.join(good) or '아직 없음'}\n"
         "지금 사람들이 네이버에 막 검색하기 시작한 '핫한' 검색어 8개를 만들어 주세요. 위 인기 검색어·뉴스 중 이 "
@@ -158,6 +170,18 @@ def research(keyword, related):
         "- 검색한 사람이 가장 알고 싶은 답\n- 핵심 사실, 숫자, 금액, 날짜, 조건, 절차 (출처 기관·매체 이름과 함께)\n"
         "- 최근 1~2주 사이의 새 소식이 있으면 맨 먼저, 날짜와 함께\n- 헷갈리기 쉬운 점, 주의할 점\n"
         "확인되지 않은 내용은 쓰지 말고, 날짜가 중요한 정보는 기준 날짜를 적어 주세요. 1,500자 안팎.")
+    # the articles themselves: real facts even when the Google-search research isn't available
+    import naver
+
+    read = 0
+    for url in naver.find_articles(keyword, 10)[:8]:
+        title, text = keywords.article_text(url)
+        if len(text) >= 200 and keywords.about(title + " " + text, keyword):
+            notes += f"\n\n[기사 {read + 1}] {title}\n{text}"
+            read += 1
+            if read >= 3:
+                break
+    print(f"   관련 기사 본문 {read}개를 읽었어요")
     headlines = keywords.news(keyword, 8)
     if headlines:
         notes += "\n\n[최근 뉴스 제목]\n" + "\n".join(f"- {h['title']} ({h['date']})" for h in headlines)
@@ -198,6 +222,7 @@ FORMAT = """JSON으로만 답하세요. 형식:
 
 
 VOICES = {
+    "diary": diary.VOICE,
     "mom40": "40대 여성 블로거가 이웃에게 수다 떨듯 쓰는 친근한 해요체. '~더라고요', '~거든요', '~했어요', '저도 ~', "
              "'솔직히', '이건 좀 아쉽더라고요' 같은 말을 섞고, 공감하는 말과 가끔 감탄('와', '어머')을 과하지 않게. "
              "딱딱한 설명문이나 기사체는 절대 쓰지 않음",
@@ -215,11 +240,11 @@ def _settings_text(account, n_images):
     pick = "자동 — 검색 의도에 맞게 직접 고르세요"
     return (
         f"[블로그 주제] {topic_text(account) or '자유'}\n"
-        f"[글 스타일] {pick if is_auto(account.get('STYLE')) else STYLES.get(account['STYLE'], label('STYLE', account['STYLE']))}\n"
+        f"[글 스타일] {diary.STYLE if diary.is_diary(account) else pick if is_auto(account.get('STYLE')) else STYLES.get(account['STYLE'], label('STYLE', account['STYLE']))}\n"
         f"[말투] {pick if is_auto(account.get('TONE')) else VOICES.get(account['TONE'], label('TONE', account['TONE']))}\n"
         f"[분량] 공백 제외 {min_chars:,}자 이상 (공백 포함 약 {int(min_chars * 1.25):,}자 이상)"
         f"{' — 키워드에 맞게 더 길게 써도 됨' if is_auto(length) else ''}\n"
-        f"[글쓴이] {account.get('PERSONA') or ('40대 여성 블로거, 살림하고 이것저것 꼼꼼히 찾아보는 사람' if account.get('TONE') == 'mom40' else '정보를 꼼꼼히 정리해 주는 블로거')}\n"
+        f"[글쓴이] {account.get('PERSONA') or ('40대 여성 블로거, 살림하고 이것저것 꼼꼼히 찾아보는 사람' if account.get('TONE') in ('mom40', 'diary') else '정보를 꼼꼼히 정리해 주는 블로거')}\n"
         f"{authority_text(account)}"
         f"[내 메모 — 실제 경험·사실, 이것만 경험으로 쓸 수 있음]\n{account.get('MEMO') or '없음'}\n"
         f"[이미지] 글 맨 위·중간·맨 끝에 글 내용과 관련된 실제 사진이 들어감 (photos에 정확한 검색어) "
@@ -233,6 +258,8 @@ def authority_text(account):
     proof = (account.get("AUTHORITY") or "").strip()
     if proof:
         return f"[작성자 실적·차별점 — 첫 1~2문장에 바로 보여 주기, 여기 있는 것만] {proof}\n"
+    if diary.is_diary(account):
+        return "[작성자 실적·차별점] 없음 → 첫 문단은 오늘의 계기와 알게 된 핵심 답으로 (경력·경험 지어내기 금지)\n"
     return "[작성자 실적·차별점] 없음 → 첫 1~2문장에 이 글을 끝까지 읽으면 얻는 핵심 이득을 선언 (경력·숫자 지어내기 금지)\n"
 
 
@@ -258,6 +285,7 @@ def _normalize(post, keyword):
             "heading": str(s["heading"]).strip(), "paragraphs": strings(s.get("paragraphs")),
             "bullets": strings(s.get("bullets")),
             "image": {"query_en": str(image.get("query_en", "")).strip(), "points": strings(image.get("points"))[:3],
+                      "query_ko": str(image.get("query_ko", "")).strip(),
                       "caption": str(image.get("caption", "")).strip()}})
     out["summary"] = strings(post.get("summary"))[:3]  # 핵심 3줄 요약
     out["faq"] = []  # no Q&A section
@@ -274,6 +302,7 @@ def _normalize(post, keyword):
     out["thumbnail_title"] = str(post.get("thumbnail_title") or out["title"]).strip()
     photos = post.get("photos") if isinstance(post.get("photos"), dict) else {}
     out["photos"] = {k: str(photos.get(k, "")).strip() for k in ("top", "middle", "end")}
+    out["photo_kind"] = "news" if "news" in str(post.get("photo_kind", "")).lower() else "daily"
     if out["image_style"] not in ("minimal", "pastel", "dark", "memo", "magazine"):
         out["image_style"] = None
     out["title"] = audit.settle_title(out, keyword, 22, 42, front=True)
@@ -286,32 +315,52 @@ def one_line(value, limit=120):
     return re.sub(r"\s+", " ", text).strip()[:limit]
 
 
+def _diary_marks(post, account):
+    if diary.is_diary(account):
+        post["mode"] = "diary"
+        post["has_memo"] = bool((account.get("MEMO") or "").strip())
+    return post
+
+
+def _diary_context(account):
+    if not diary.is_diary(account):
+        return ""
+    import story
+
+    health = "[건강 글] 진단·처방·효과 단정 금지, '증상이 있으면 병원에서 상담' 한 줄 넣기.\n" if story.is_health(account) else ""
+    return f"[오늘] {diary.date_line()[2:]} (날짜 줄은 앱이 맨 위에 넣으니 쓰지 않기)\n{health}"
+
+
 def write(keyword, must, extra, notes, account, n_images, context=""):
     prompt = (
         f"[메인 키워드] {keyword}\n"
-        f"[반드시 넣을 연관검색어 — 네이버·구글에서 실제로 검색되는 말, 원래 형태 그대로 모두 넣기]\n"
+        f"[반드시 넣을 연관검색어 — 네이버·구글에서 실제로 검색되는 말, 되도록 원래 형태로 모두 넣기]\n"
         f"{', '.join(must) if must else '(수집 실패 — 사람들이 실제로 검색할 연관검색어 6개를 직접 정해서 넣고 related_used에 적기)'}\n"
         f"[추가 연관검색어 — 본문 곳곳에 자연스럽게]\n{', '.join(extra) or '없음'}\n"
-        f"{_settings_text(account, n_images)}\n{context}\n"
+        f"{_settings_text(account, n_images)}\n{_diary_context(account)}{context}\n"
         f"[조사 메모 — 사실은 여기서만]\n{notes or '조사 메모 없음: 확실히 아는 일반 상식만 쓰고, 날짜·금액처럼 바뀌는 정보는 확인 방법을 안내'}\n\n"
-        "스킬의 작성 순서와 품질 검사, 2027 네이버 검색 편집 규칙을 지켜 네이버 블로그 글을 쓰세요. "
+        + ("네이버 블로그에 올릴 오늘의 일기를 쓰세요. 일기형 규칙이 다른 규칙보다 우선입니다. " if diary.is_diary(account) else
+           "스킬의 작성 순서와 품질 검사, 2027 네이버 검색 편집 규칙을 지켜 네이버 블로그 글을 쓰세요. ") +
         "첫 문장부터 인사 없이 핵심으로 시작하세요. 무엇보다 사람이 쓴 것처럼 자연스럽게: "
-        "실제 블로거가 친구에게 설명하듯 흐름이 이어지게, 문장 길이를 섞고, 같은 어미를 반복하지 말고, 키워드는 "
+        + ("하루를 떠올리며 적듯" if diary.is_diary(account) else "실제 블로거가 친구에게 설명하듯") + " 흐름이 이어지게, 문장 길이를 섞고, 같은 어미를 반복하지 말고, 키워드는 "
         "티 나지 않게 넣으세요. Q&A(자주 묻는 질문) 부분은 쓰지 않습니다. 최근 소식이 있으면 도입부에서 먼저 "
-        f"짚어 주세요.\n{FORMAT}")
-    return _normalize(gemini.generate_json(prompt, system=system_prompt(), temperature=0.8), keyword)
+        f"짚어 주세요.\n{diary.FORMAT if diary.is_diary(account) else FORMAT}")
+    post = _normalize(gemini.generate_json(prompt, system=system_prompt(account), temperature=0.8), keyword)
+    return _diary_marks(post, account)
 
 
 def revise(post, keyword, must, notes, account, n_images, issues, context=""):
     prompt = (
         f"아래 네이버 블로그 글(JSON)을 고쳐 주세요. 메인 키워드: {keyword}\n"
         f"반드시 넣을 연관검색어: {', '.join(must) or '없음'}\n"
-        f"{_settings_text(account, n_images)}\n{context}\n"
+        f"{_settings_text(account, n_images)}\n{_diary_context(account)}{context}\n"
         "[고칠 점 — 모두 해결]\n" + "\n".join(f"- {i}" for i in issues) +
         f"\n\n[조사 메모 — 새 사실은 여기서만]\n{notes or '없음'}\n\n"
         f"[지금 글]\n{json.dumps(post, ensure_ascii=False)}\n\n"
-        f"좋은 부분은 살리고 고칠 점만 해결한 전체 글을 같은 형식으로 다시 주세요.\n{FORMAT}")
-    return _normalize(gemini.generate_json(prompt, system=system_prompt(), temperature=0.5), keyword)
+        f"좋은 부분은 살리고 고칠 점만 해결한 전체 글을 같은 형식으로 다시 주세요.\n"
+        f"{diary.FORMAT if diary.is_diary(account) else FORMAT}")
+    post = _normalize(gemini.generate_json(prompt, system=system_prompt(account), temperature=0.5), keyword)
+    return _diary_marks(post, account)
 
 
 def earlier_texts(aid, limit=40):
@@ -343,7 +392,10 @@ def generate(aid, account, keyword=None):
         print("   " + ", ".join(ranked[:12]))
     else:
         print("   (네이버·구글에 연결하지 못해 AI가 연관검색어를 직접 정합니다)")
-    must, extra = ranked[:6], ranked[6:14]
+    must = keywords.best(keyword, ranked, 6)
+    extra = [x for x in ranked if x not in must][:8]
+    if must:
+        print("   꼭 넣을 말: " + ", ".join(must))
     points = briefing.points(keyword)
     print("🧩 AI 브리핑·상위 글 공통 항목: " + (", ".join(briefing.labels(points)) or "가져오지 못함 → AI가 직접 구성"))
     cands = links.candidates(aid, keyword, account.get("TOPIC"))

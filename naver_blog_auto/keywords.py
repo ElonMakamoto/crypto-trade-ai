@@ -7,7 +7,7 @@ import html
 import re
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
-from urllib.parse import quote
+from urllib.parse import quote, unquote_plus
 
 import requests
 
@@ -83,9 +83,23 @@ def parse_naver_related(page):
     return list(OrderedDict.fromkeys(found))[:15]
 
 
+def parse_search_links(page, query):
+    """Searches the result page links to (its own "query=" links) that share words with the query. Doesn't depend
+    on Naver's class names, which change often."""
+    found = []
+    for raw in re.findall(r'href="[^"]*?[?&](?:amp;)?query=([^"&#]{2,300})', page or ""):
+        text = re.sub(r"\s+", " ", unquote_plus(html.unescape(raw))).strip()
+        if 2 <= len(text) <= 30 and squash(text) != squash(query) and _overlap(text, query) >= 0.5 \
+                and not re.search(r"[:\"|+]", text):
+            found.append(text)
+    return list(OrderedDict.fromkeys(found))[:15]
+
+
 def naver_related(query):
     r = _get("https://search.naver.com/search.naver", params={"where": "nexearch", "query": query})
-    return parse_naver_related(r.text) if r else []
+    if not r:
+        return []
+    return list(OrderedDict.fromkeys(parse_naver_related(r.text) + parse_search_links(r.text, query)))[:15]
 
 
 BLOG_LINK = re.compile(r"https?://(?:m\.)?blog\.naver\.com/([A-Za-z0-9_-]+)/(\d{6,})")
@@ -189,7 +203,30 @@ def related(keyword):
     naver = naver_autocomplete(keyword) + naver_autocomplete(keyword + " ")
     naver_rel = naver_related(keyword)
     google = google_suggest(keyword) + google_suggest(keyword + " ")
-    return merge(keyword, naver, naver_rel, google)
+    result = merge(keyword, naver, naver_rel, google)
+    words = keyword.split()
+    if len(best(keyword, result["ranked"], 6)) < 6 and len(words) >= 2:
+        # a long keyword has few suggestions of its own: ask for its shorter forms too
+        for head in dict.fromkeys((" ".join(words[:-1]), words[0])):
+            if len(head) >= 2:
+                naver += naver_autocomplete(head)
+                google += google_suggest(head)
+        result = merge(keyword, naver, naver_rel, google)
+    return result
+
+
+def best(keyword, ranked, n=6):
+    """The related searches a post must contain: really about this keyword (they share its words), and each search
+    only once ("조건 신청" and "신청 조건" are the same)."""
+    words = [squash(w) for w in keyword.split() if len(w) >= 2]
+    out, seen = [], {frozenset(norm(keyword).split())}
+    for phrase in ranked:
+        key = frozenset(norm(phrase).split())
+        close = _overlap(phrase, keyword) >= 0.5 or (words and words[0] in squash(phrase))
+        if close and key not in seen:
+            seen.add(key)
+            out.append(phrase)
+    return out[:n]
 
 
 def merge(keyword, naver, naver_rel, google):
@@ -214,12 +251,13 @@ NAVER_ARTICLE = re.compile(r"https?://n\.news\.naver\.com/(?:mnews/)?article/\d+
 
 
 def naver_news_articles(query, limit=10):
-    """News articles about the query from Naver News search (newest first): Naver's own article pages (uniform
+    """News articles about the query from Naver News search (best matches, then newest): Naver's own article pages (uniform
     photos and outlet names) plus the outlets' original links."""
-    r = _get("https://search.naver.com/search.naver", params={"where": "news", "query": query, "sort": "1"})
-    if not r:
+    r = _get("https://search.naver.com/search.naver", params={"where": "news", "query": query, "sort": "0"})
+    newest = _get("https://search.naver.com/search.naver", params={"where": "news", "query": query, "sort": "1"})
+    page = html.unescape("\n".join(x.text for x in (r, newest) if x))  # best matches first, then the newest
+    if not page:
         return []
-    page = html.unescape(r.text)
     links = [m.group(0) for m in NAVER_ARTICLE.finditer(page)]
     links += re.findall(r'href="(https?://[^"]+)"[^>]*class="[^"]*news_tit', page)
     return list(OrderedDict.fromkeys(links))[:limit]
@@ -248,6 +286,11 @@ def article_text(url, limit=1800):
     text = html.unescape(re.sub(r"<[^>]+>", " ", body))
     text = re.sub(r"[ \t]+", " ", re.sub(r"\n\s*\n+", "\n", text)).strip()
     return (html.unescape(title.group(1)) if title else ""), text[:limit]
+
+
+def about(text, keyword):
+    """Is this title / text about the keyword? (at least half of its two-letter pieces)"""
+    return _overlap(text, keyword) >= 0.5
 
 
 def bing_news_links(query, limit=10):
